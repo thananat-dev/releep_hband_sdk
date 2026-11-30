@@ -1,4 +1,4 @@
-## Unreleased
+## 0.0.4
 
 * Switches stored on the watch (Android + iOS). `getDeviceSettings` / `setDeviceSettings` /
   `setDeviceSetting` / `setFallDetection` read and write the watch's custom setting (fall
