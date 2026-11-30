@@ -254,6 +254,28 @@ public class ReleepHbandSdkPlugin: NSObject, FlutterPlugin, HBandManagerListener
         case "setSosCallTimes":
             phone.setSosCallTimes(args["times"] as? Int ?? 1, reply(result))
 
+        // MARK: switches stored on the watch (fall detection, auto health detection)
+        case "getDeviceSettings":
+            settings.read(keys: args["keys"] as? [String], reply(result))
+
+        case "setDeviceSettings":
+            let changes = (args["settings"] as? [String: Any] ?? [:]).compactMapValues { $0 as? Bool }
+            settings.update(changes, reply(result))
+
+        case "enableDefaultDeviceSettings":
+            settings.applyDefaults(force: true, reply(result))
+
+        case "getAutoMeasureSettings":
+            settings.readAutoMeasure(reply(result))
+
+        case "setAutoMeasureSetting":
+            guard let type = args["type"] as? String, !type.isEmpty else {
+                return result(FlutterError(code: "INVALID_ARGUMENT", message: "type is required", details: nil))
+            }
+            settings.updateAutoMeasure(type: type, enabled: args["enabled"] as? Bool,
+                                       startMinute: args["startMinute"] as? Int, endMinute: args["endMinute"] as? Int,
+                                       interval: args["interval"] as? Int, reply(result))
+
         case "getRawFrames":
             // iOS has no SDK frame log; frames are inspected live by HBFrameSniffer.
             result(["incoming": [String](), "outgoing": [String]()])
@@ -270,6 +292,7 @@ public class ReleepHbandSdkPlugin: NSObject, FlutterPlugin, HBandManagerListener
     }
 
     private var phone: PhoneFeatures { PhoneFeatures.shared }
+    private var settings: DeviceSettings { DeviceSettings.shared }
 
     private func reply<T>(_ result: @escaping FlutterResult) -> (T?, String?) -> Void {
         return { [weak self] value, error in
@@ -298,6 +321,7 @@ public class ReleepHbandSdkPlugin: NSObject, FlutterPlugin, HBandManagerListener
         case "NOT_FOUND": return "Contact not found on the watch"
         case "TIMEOUT": return "The watch did not answer"
         case "FAILED": return "The watch rejected the command"
+        case "INVALID_ARGUMENT": return "Unknown or empty setting"
         default: return code
         }
     }

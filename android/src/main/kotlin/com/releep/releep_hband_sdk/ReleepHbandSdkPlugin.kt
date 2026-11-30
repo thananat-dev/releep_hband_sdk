@@ -13,6 +13,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.releep.releep_hband_sdk.core.DeviceSettings
 import com.releep.releep_hband_sdk.core.GuardNotifications
 import com.releep.releep_hband_sdk.core.HBandManager
 import com.releep.releep_hband_sdk.core.PhoneFeatures
@@ -333,6 +334,34 @@ class ReleepHbandSdkPlugin :
             "getSosCallTimes" -> PhoneFeatures.readSosCallTimes(context, reply(result))
             "setSosCallTimes" -> PhoneFeatures.setSosCallTimes(context, call.argument<Int>("times") ?: 1, reply(result))
 
+            // ---- switches stored on the watch (fall detection, auto health detection) ----
+            "getDeviceSettings" -> DeviceSettings.read(context, reply(result))
+            "setDeviceSettings" -> {
+                val changes = call.argument<Map<String, Any?>>("settings")
+                    ?.mapNotNull { (key, value) -> (value as? Boolean)?.let { key to it } }
+                    ?.toMap()
+                    .orEmpty()
+                DeviceSettings.update(context, changes, reply(result))
+            }
+            "enableDefaultDeviceSettings" -> DeviceSettings.applyDefaults(force = true, reply(result))
+            "getAutoMeasureSettings" -> DeviceSettings.readAutoMeasure(context, reply(result))
+            "setAutoMeasureSetting" -> {
+                val type = call.argument<String>("type")
+                if (type.isNullOrEmpty()) {
+                    result.error("INVALID_ARGUMENT", "type is required", null)
+                    return
+                }
+                DeviceSettings.updateAutoMeasure(
+                    context,
+                    type,
+                    call.argument<Boolean>("enabled"),
+                    call.argument<Int>("startMinute"),
+                    call.argument<Int>("endMinute"),
+                    call.argument<Int>("interval"),
+                    reply(result),
+                )
+            }
+
             "getRawFrames" -> result.success(HBandManager.rawFrames(call.argument<Int>("lines") ?: 30))
 
             "isIgnoringBatteryOptimizations" -> result.success(isIgnoringBatteryOptimizations())
@@ -363,6 +392,7 @@ class ReleepHbandSdkPlugin :
         "TIMEOUT" -> "The watch did not answer"
         "WRITE_FAILED" -> "Could not send the command to the watch"
         "FAILED" -> "The watch rejected the command"
+        "INVALID_ARGUMENT" -> "Unknown or empty setting"
         else -> code
     }
 

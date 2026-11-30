@@ -391,6 +391,7 @@ final class HBandManager {
         recordStatus("Watch session ready (\(HBandSession.name))")
         finishConnect(true, nil)
         PhoneFeatures.shared.onSessionReady()
+        DeviceSettings.shared.onSessionReady()
         if HBandSession.guardEnabled { startMonitoring() }
     }
 
@@ -437,6 +438,7 @@ final class HBandManager {
         currentName = nil
         clearEvents()
         PhoneFeatures.shared.reset()
+        DeviceSettings.shared.reset()
         HBandSession.forget()
         setState(HBandManager.stateDisconnected, nil)
         recordStatus("Watch forgotten — scan and connect a new watch")
@@ -793,7 +795,7 @@ final class HBandManager {
     private var activeMeasure: HealthMeasure?
 
     /// A sync or measurement owns the SDK — it can only run one command at a time.
-    var isBusy: Bool { activeSync != nil || activeMeasure != nil }
+    var isBusy: Bool { activeSync != nil || activeMeasure != nil || DeviceSettings.shared.isRunning }
 
     var isReady: Bool { state == HBandManager.stateReady && ble.isConnected }
 
@@ -991,6 +993,12 @@ enum HBandSession {
         set { defaults.set(newValue, forKey: prefix + "sosDefaultAppliedFor") }
     }
 
+    /// Watch (scanId) that already got the default health / fall switches ([DeviceSettings]).
+    static var deviceDefaultsAppliedFor: String? {
+        get { defaults.string(forKey: prefix + "deviceDefaultsAppliedFor") }
+        set { defaults.set(newValue, forKey: prefix + "deviceDefaultsAppliedFor") }
+    }
+
     static var guardEnabled: Bool {
         get { defaults.object(forKey: prefix + "guardEnabled") as? Bool ?? true }
         set { defaults.set(newValue, forKey: prefix + "guardEnabled") }
@@ -1022,7 +1030,7 @@ enum HBandSession {
 
     static func forget() {
         for key in ["scanId", "deviceId", "name", "password", "deviceNumber", "firmware", "firmwareTest",
-                    "peripheralId", "sosDefaultAppliedFor", "guardEnabled"] {
+                    "peripheralId", "sosDefaultAppliedFor", "deviceDefaultsAppliedFor", "guardEnabled"] {
             defaults.removeObject(forKey: prefix + key)
         }
     }

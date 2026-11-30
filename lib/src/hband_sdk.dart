@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'health.dart';
 import 'models.dart';
 import 'phone.dart';
+import 'settings.dart';
 
 /// Entry point of the plugin. All methods are static; the native side keeps
 /// a single watch session.
@@ -359,6 +360,76 @@ abstract final class HBandSdk {
   static List<HBandContact> _contacts(List<dynamic>? list) => [
     for (final item in list ?? const []) HBandContact.fromMap(item as Map<dynamic, dynamic>),
   ];
+
+  // ---------------------------------------------------------------------------
+  // Watch switches (fall detection, automatic health detection)
+  // ---------------------------------------------------------------------------
+  //
+  // A paired watch gets [HBandDeviceSettingKey.autoEnabled] (fall detection + SOS)
+  // turned on once, shortly after the first connection. Changes made afterwards are
+  // kept. The automatic health detections stay as they are until the app calls
+  // [enableDefaultDeviceSettings] or [setDeviceSettings].
+  //
+  // Android reads / writes every switch in one command. iOS needs one command per
+  // switch: pass only the keys you show to [getDeviceSettings], and the result of
+  // [setDeviceSettings] holds only the keys that were set.
+  //
+  // All of these throw [PlatformException] `NOT_READY`, `BUSY` (a health sync /
+  // measurement / contact command is running), `TIMEOUT`, `WRITE_FAILED`,
+  // `FAILED` or `UNSUPPORTED`.
+
+  /// Reads the switches from the watch: [keys] ([HBandDeviceSettingKey]) or all.
+  /// Android always returns every switch.
+  static Future<HBandDeviceSettings> getDeviceSettings({List<String>? keys}) async => HBandDeviceSettings.fromMap(
+    await _method.invokeMapMethod('getDeviceSettings', {'keys': ?keys}),
+  );
+
+  /// Sets several switches in one write ([HBandDeviceSettingKey] → on). Keys the
+  /// watch does not support are skipped (see [HBandDeviceSettings.skipped]);
+  /// `UNSUPPORTED` when none is supported, `INVALID_ARGUMENT` for unknown keys.
+  static Future<HBandDeviceSettings> setDeviceSettings(Map<String, bool> settings) async =>
+      HBandDeviceSettings.fromMap(await _method.invokeMapMethod('setDeviceSettings', {'settings': settings}));
+
+  static Future<HBandDeviceSettings> setDeviceSetting(String key, bool on) => setDeviceSettings({key: on});
+
+  /// Fall detection on the watch. Fall alerts arrive on [events]
+  /// ([HBandEventType.fallDetected] / emergency alarm).
+  static Future<HBandDeviceSettings> setFallDetection(bool on) =>
+      setDeviceSetting(HBandDeviceSettingKey.fallDetection, on);
+
+  /// Turns on [HBandDeviceSettingKey.defaults] and every auto-measure entry now.
+  static Future<({HBandDeviceSettings? settings, List<HBandAutoMeasureSetting> autoMeasure})>
+  enableDefaultDeviceSettings() async {
+    final map = await _method.invokeMapMethod<String, dynamic>('enableDefaultDeviceSettings');
+    final settings = map?['settings'] as Map?;
+    return (
+      settings: settings == null ? null : HBandDeviceSettings.fromMap(settings),
+      autoMeasure: HBandAutoMeasureSetting.listFrom(map?['autoMeasure'] as List?),
+    );
+  }
+
+  /// The watch's automatic measurement schedule (`UNSUPPORTED` on watches without one).
+  static Future<List<HBandAutoMeasureSetting>> getAutoMeasureSettings() async =>
+      HBandAutoMeasureSetting.listFrom(await _method.invokeListMethod('getAutoMeasureSettings'));
+
+  /// Changes one schedule entry ([type] = [HBandAutoMeasureType]); null keeps the
+  /// current value. Times are minutes of the day; the watch's range / step apply.
+  /// Returns the whole schedule.
+  static Future<List<HBandAutoMeasureSetting>> setAutoMeasureSetting(
+    String type, {
+    bool? enabled,
+    int? startMinute,
+    int? endMinute,
+    int? interval,
+  }) async => HBandAutoMeasureSetting.listFrom(
+    await _method.invokeListMethod('setAutoMeasureSetting', {
+      'type': type,
+      'enabled': enabled,
+      'startMinute': startMinute,
+      'endMinute': endMinute,
+      'interval': interval,
+    }),
+  );
 
   // ---------------------------------------------------------------------------
   // Diagnostics / platform specifics

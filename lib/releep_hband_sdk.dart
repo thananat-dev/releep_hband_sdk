@@ -6,3 +6,4 @@ export 'src/hband_sdk.dart';
 export 'src/health.dart';
 export 'src/models.dart';
 export 'src/phone.dart';
+export 'src/settings.dart';
