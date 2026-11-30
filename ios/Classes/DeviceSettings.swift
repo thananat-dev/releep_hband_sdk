@@ -308,6 +308,7 @@ final class DeviceSettings {
 
     private static let defaultFirstDelay: TimeInterval = 8
     private static let defaultRetryDelay: TimeInterval = 20
+    private static let defaultBusyRetryDelay: TimeInterval = 15
     private static let defaultMaxAttempts = 6
     private var defaultAttempts = 0
     private var defaultsGeneration = 0
@@ -353,7 +354,12 @@ final class DeviceSettings {
     private func defaultsFailed(_ error: String?) {
         NSLog("HBand settings defaults failed: %@ (attempt %d)", error ?? "nil", defaultAttempts)
         switch error {
-        case "BUSY", "TIMEOUT", "FAILED":
+        case "BUSY":
+            // A health sync can own the watch for minutes after connecting: wait for it,
+            // without using up the attempts kept for real failures.
+            defaultAttempts -= 1
+            scheduleDefaults(after: Self.defaultBusyRetryDelay)
+        case "TIMEOUT", "FAILED":
             if defaultAttempts < Self.defaultMaxAttempts { scheduleDefaults(after: Self.defaultRetryDelay) }
         default:
             break // NOT_READY → tried again at the next session ready

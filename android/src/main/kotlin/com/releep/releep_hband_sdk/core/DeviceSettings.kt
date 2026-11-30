@@ -345,6 +345,7 @@ object DeviceSettings {
 
     private const val DEFAULT_FIRST_DELAY_MS = 8_000L
     private const val DEFAULT_RETRY_MS = 20_000L
+    private const val DEFAULT_BUSY_RETRY_MS = 15_000L
     private const val DEFAULT_MAX_ATTEMPTS = 6
     private var defaultAttempts = 0
     private val defaultsRunnable = Runnable { applyDefaults(force = false) { _, _ -> } }
@@ -384,7 +385,13 @@ object DeviceSettings {
     private fun defaultsFailed(error: String?) {
         Log.w(TAG, "defaults failed: $error (attempt $defaultAttempts)")
         when (error) {
-            "BUSY", "TIMEOUT", "FAILED", "WRITE_FAILED" ->
+            // A health sync can own the watch for minutes after connecting: wait for it,
+            // without using up the attempts kept for real failures.
+            "BUSY" -> {
+                defaultAttempts--
+                main.postDelayed(defaultsRunnable, DEFAULT_BUSY_RETRY_MS)
+            }
+            "TIMEOUT", "FAILED", "WRITE_FAILED" ->
                 if (defaultAttempts < DEFAULT_MAX_ATTEMPTS) main.postDelayed(defaultsRunnable, DEFAULT_RETRY_MS)
             else -> Unit // NOT_READY → tried again at the next session ready
         }
