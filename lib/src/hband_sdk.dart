@@ -362,20 +362,26 @@ abstract final class HBandSdk {
   ];
 
   // ---------------------------------------------------------------------------
-  // Watch switches (fall detection, automatic health detection) — Android only
+  // Watch switches (fall detection, automatic health detection)
   // ---------------------------------------------------------------------------
   //
   // A newly paired watch gets [HBandDeviceSettingKey.defaults] and every
   // auto-measure entry turned on once, shortly after the first connection.
-  // Changes made afterwards are kept. iOS throws [MissingPluginException] for now.
+  // Changes made afterwards are kept.
+  //
+  // Android reads / writes every switch in one command. iOS needs one command per
+  // switch: pass only the keys you show to [getDeviceSettings], and the result of
+  // [setDeviceSettings] holds only the keys that were set.
   //
   // All of these throw [PlatformException] `NOT_READY`, `BUSY` (a health sync /
   // measurement / contact command is running), `TIMEOUT`, `WRITE_FAILED`,
   // `FAILED` or `UNSUPPORTED`.
 
-  /// Reads every switch from the watch.
-  static Future<HBandDeviceSettings> getDeviceSettings() async =>
-      HBandDeviceSettings.fromMap(await _method.invokeMapMethod('getDeviceSettings'));
+  /// Reads the switches from the watch: [keys] ([HBandDeviceSettingKey]) or all.
+  /// Android always returns every switch.
+  static Future<HBandDeviceSettings> getDeviceSettings({List<String>? keys}) async => HBandDeviceSettings.fromMap(
+    await _method.invokeMapMethod('getDeviceSettings', {'keys': ?keys}),
+  );
 
   /// Sets several switches in one write ([HBandDeviceSettingKey] → on). Keys the
   /// watch does not support are skipped (see [HBandDeviceSettings.skipped]);

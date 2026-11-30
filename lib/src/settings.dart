@@ -1,5 +1,5 @@
 /// Switches stored on the watch itself (fall detection, automatic health
-/// detection, auto-measure schedule). Android only for now.
+/// detection, auto-measure schedule).
 library;
 
 /// Keys of [HBandDeviceSettings.switches] / [HBandSdk.setDeviceSettings].

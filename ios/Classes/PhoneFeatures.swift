@@ -21,6 +21,9 @@ final class PhoneFeatures {
     private var audioOpen: Bool?
     private var opRunning = false
 
+    /// A contact / SOS-call-count command is running (see DeviceSettings).
+    var isOpRunning: Bool { opRunning }
+
     private init() {}
 
     private var manager: HBandManager { HBandManager.shared }

@@ -1,15 +1,17 @@
 ## Unreleased
 
-* Android: switches stored on the watch. `getDeviceSettings` / `setDeviceSettings` /
+* Switches stored on the watch (Android + iOS). `getDeviceSettings` / `setDeviceSettings` /
   `setDeviceSetting` / `setFallDetection` read and write the watch's custom setting (fall
   detection, SOS, automatic heart rate / blood pressure / HRV / temperature / blood glucose /
   stress / MET / blood component detection, low SpO2 alert, precise sleep, ...).
   `getAutoMeasureSettings` / `setAutoMeasureSetting` read and change the automatic measurement
   schedule (on/off, time slot, interval).
-* Android: a newly paired watch gets `HBandDeviceSettingKey.defaults` and every auto-measure
+* A newly paired watch gets `HBandDeviceSettingKey.defaults` and every auto-measure
   entry turned on once, shortly after the first connection (retried when the watch is busy);
   later changes are kept. `enableDefaultDeviceSettings` does the same on demand.
-* iOS: not implemented yet (`MissingPluginException`).
+* iOS sets one switch per command (`veepooSDKSettingBaseFunctionType`): `getDeviceSettings(keys:)`
+  reads only the given keys there, and the auto-measure schedule uses
+  `veepooSDKReadAutoMonitSwitchInfo` / `veepooSDKSetAutoMonitSwitchWithModel`.
 
 ## 0.0.3
 
