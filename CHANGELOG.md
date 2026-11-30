@@ -6,9 +6,11 @@
   stress / MET / blood component detection, low SpO2 alert, precise sleep, ...).
   `getAutoMeasureSettings` / `setAutoMeasureSetting` read and change the automatic measurement
   schedule (on/off, time slot, interval).
-* A newly paired watch gets `HBandDeviceSettingKey.defaults` and every auto-measure
-  entry turned on once, shortly after the first connection (retried when the watch is busy);
-  later changes are kept. `enableDefaultDeviceSettings` does the same on demand.
+* Fall detection and SOS (`HBandDeviceSettingKey.autoEnabled`) are turned on once per paired
+  watch, shortly after the first connection (retried when the watch is busy); later changes are
+  kept. Watches paired before this version get them too, at their next connection.
+  `enableDefaultDeviceSettings` turns on `HBandDeviceSettingKey.defaults` (automatic health
+  detections) and every auto-measure entry on demand; the plugin never does this by itself.
 * iOS sets one switch per command (`veepooSDKSettingBaseFunctionType`): `getDeviceSettings(keys:)`
   reads only the given keys there, and the auto-measure schedule uses
   `veepooSDKReadAutoMonitSwitchInfo` / `veepooSDKSetAutoMonitSwitchWithModel`.

@@ -365,9 +365,10 @@ abstract final class HBandSdk {
   // Watch switches (fall detection, automatic health detection)
   // ---------------------------------------------------------------------------
   //
-  // A newly paired watch gets [HBandDeviceSettingKey.defaults] and every
-  // auto-measure entry turned on once, shortly after the first connection.
-  // Changes made afterwards are kept.
+  // A paired watch gets [HBandDeviceSettingKey.autoEnabled] (fall detection + SOS)
+  // turned on once, shortly after the first connection. Changes made afterwards are
+  // kept. The automatic health detections stay as they are until the app calls
+  // [enableDefaultDeviceSettings] or [setDeviceSettings].
   //
   // Android reads / writes every switch in one command. iOS needs one command per
   // switch: pass only the keys you show to [getDeviceSettings], and the result of

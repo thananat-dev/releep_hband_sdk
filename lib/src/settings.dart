@@ -36,7 +36,11 @@ abstract final class HBandDeviceSettingKey {
   static const skin = 'skin';
   static const metricSystem = 'metricSystem';
 
-  /// Turned on once for a newly paired watch (and by [HBandSdk.enableDefaultDeviceSettings]).
+  /// Turned on by the plugin itself, once per paired watch: emergency detection only.
+  static const autoEnabled = [fallDetection, sos];
+
+  /// Turned on by [HBandSdk.enableDefaultDeviceSettings] (with every auto-measure entry).
+  /// Not turned on by itself: the automatic health detections cost battery.
   static const defaults = [
     fallDetection,
     sos,

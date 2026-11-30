@@ -9,8 +9,9 @@ import VeepooBleSDK
 ///  - **Auto measure** (`veepooSDKReadAutoMonitSwitchInfo` / `veepooSDKSetAutoMonitSwitchWithModel`):
 ///    per health type, whether the watch measures by itself, in which time slot and how often.
 ///
-/// A newly paired watch gets [defaultOn] + every auto-measure entry turned on once
-/// (see [applyDefaults]); what the user changes afterwards is kept.
+/// A newly paired watch gets [autoOn] (fall detection + SOS) turned on once by itself
+/// (see [applyDefaults]); what the user changes afterwards is kept. [defaultOn] and the
+/// auto-measure schedule are only turned on when the app asks (`enableDefaultDeviceSettings`).
 ///
 /// All callbacks are delivered on the main thread.
 final class DeviceSettings {
@@ -59,7 +60,10 @@ final class DeviceSettings {
 
     private static let rawByKey: [String: Int] = Dictionary(uniqueKeysWithValues: switches.map { ($0.key, $0.raw) })
 
-    /// Turned on for a newly paired watch: emergencies + every automatic health detection.
+    /// Turned on by itself, once per paired watch: emergency detection only.
+    static let autoOn = ["fallDetection", "sos"]
+
+    /// Turned on by `enableDefaultDeviceSettings`: emergencies + every automatic health detection.
     /// Not included on purpose: auto-answer calls, ECG always on (battery), voice read-out
     /// and UI / unit switches.
     static let defaultOn = [
@@ -72,6 +76,8 @@ final class DeviceSettings {
 
     func onSessionReady() {
         defaultAttempts = 0
+        // A reconnect replaces the pending run: retry chains must not pile up.
+        defaultsGeneration += 1
         // After the SOS-call-count default (5 s) and the first app commands.
         scheduleDefaults(after: Self.defaultFirstDelay)
     }
@@ -321,26 +327,32 @@ final class DeviceSettings {
         }
     }
 
-    /// Turns on [defaultOn] and every auto-measure entry. Runs once per paired watch by itself
-    /// ([force] = false); with [force] it runs now. Result: `{"settings": .., "autoMeasure": [..]}`.
+    /// [force] = false: turns on [autoOn] (fall detection + SOS), once per paired watch.
+    /// [force] = true: turns on [defaultOn] and every auto-measure entry now.
+    /// Result: `{"settings": .., "autoMeasure": [..]}`.
     func applyDefaults(force: Bool, _ done: @escaping ([String: Any]?, String?) -> Void) {
         let watch = HBandSession.scanId ?? ""
         if !force && (watch.isEmpty || HBandSession.deviceDefaultsAppliedFor == watch) { return done(nil, nil) }
         if !force { defaultAttempts += 1 }
-        update(Dictionary(uniqueKeysWithValues: Self.defaultOn.map { ($0, true) })) { [weak self] settings, error in
+        let keys = force ? Self.defaultOn : Self.autoOn
+        update(Dictionary(uniqueKeysWithValues: keys.map { ($0, true) })) { [weak self] settings, error in
             guard let self = self else { return }
             if settings == nil && error != "UNSUPPORTED" {
                 if !force { self.defaultsFailed(error) }
                 return done(nil, error)
             }
+            if !force {
+                // Automatic run: emergency switches only, the health detections are the app's call.
+                HBandSession.deviceDefaultsAppliedFor = watch
+                self.manager.note("Watch fall detection & SOS turned on")
+                NSLog("HBand settings auto defaults applied: %@", String(describing: settings?["switches"]))
+                var result: [String: Any] = ["autoMeasure": [[String: Any]]()]
+                if let settings = settings { result["settings"] = settings }
+                return done(result, nil)
+            }
             self.enableAllAutoMeasure { autoMeasure, autoError in
                 if let autoError = autoError, autoError != "UNSUPPORTED" {
-                    if !force { self.defaultsFailed(autoError) }
                     return done(nil, autoError)
-                }
-                if !force {
-                    HBandSession.deviceDefaultsAppliedFor = watch
-                    self.manager.note("Watch health & fall switches turned on")
                 }
                 NSLog("HBand settings defaults applied: %@", String(describing: settings?["switches"]))
                 var result: [String: Any] = [:]

@@ -24,8 +24,9 @@ import com.veepoo.protocol.shareprence.VpSpGetUtil
  *  - **Auto measure** (`readAutoMeasureSettingData` / `setAutoMeasureSettingData`):
  *    per health type, whether the watch measures by itself, in which time slot and how often.
  *
- * A newly paired watch gets [DEFAULT_ON] + every auto-measure switch turned on once
- * (see [applyDefaults]); what the user changes afterwards is kept.
+ * A newly paired watch gets [AUTO_ON] (fall detection + SOS) turned on once by itself
+ * (see [applyDefaults]); what the user changes afterwards is kept. [DEFAULT_ON] and the
+ * auto-measure schedule are only turned on when the app asks (`enableDefaultDeviceSettings`).
  *
  * All callbacks are delivered on the main thread.
  */
@@ -87,8 +88,11 @@ object DeviceSettings {
         "metricSystem" to Switch({ it.metricSystem }, { d, v -> d.metricSystem = v }),
     )
 
+    /** Turned on by itself, once per paired watch: emergency detection only. */
+    val AUTO_ON: List<String> = listOf("fallDetection", "sos")
+
     /**
-     * Turned on for a newly paired watch: emergencies + every automatic health detection.
+     * Turned on by `enableDefaultDeviceSettings`: emergencies + every automatic health detection.
      * Not included on purpose: auto-answer calls, ECG always on (battery), voice read-out
      * and UI / unit switches.
      */
@@ -351,8 +355,9 @@ object DeviceSettings {
     private val defaultsRunnable = Runnable { applyDefaults(force = false) { _, _ -> } }
 
     /**
-     * Turns on [DEFAULT_ON] and every auto-measure switch. Runs once per paired watch by
-     * itself ([force] = false); with [force] it runs now (e.g. "turn everything on" in the app).
+     * [force] = false: turns on [AUTO_ON] (fall detection + SOS), once per paired watch.
+     * [force] = true: turns on [DEFAULT_ON] and every auto-measure switch now
+     * (e.g. "turn everything on" in the app).
      * Result: `{"settings": <customToMap>, "autoMeasure": [..]}`.
      */
     fun applyDefaults(force: Boolean, done: (Map<String, Any?>?, String?) -> Unit) {
@@ -362,19 +367,22 @@ object DeviceSettings {
             return done(null, null)
         }
         if (!force) defaultAttempts++
-        update(ctx, DEFAULT_ON.associateWith { true }) { settings, error ->
+        val keys = if (force) DEFAULT_ON else AUTO_ON
+        update(ctx, keys.associateWith { true }) { settings, error ->
             if (settings == null && error != "UNSUPPORTED") {
                 if (!force) defaultsFailed(error)
                 return@update done(null, error)
             }
+            if (!force) {
+                // Automatic run: emergency switches only, the health detections are the app's call.
+                WatchSession.setDeviceDefaultsAppliedFor(ctx, watch)
+                HBandManager.note("Watch fall detection & SOS turned on")
+                Log.i(TAG, "auto defaults applied: ${settings?.get("switches")}")
+                return@update done(mapOf("settings" to settings, "autoMeasure" to emptyList<Any>()), null)
+            }
             enableAllAutoMeasure(ctx) { autoMeasure, autoError ->
                 if (autoError != null && autoError != "UNSUPPORTED") {
-                    if (!force) defaultsFailed(autoError)
                     return@enableAllAutoMeasure done(null, autoError)
-                }
-                if (!force) {
-                    WatchSession.setDeviceDefaultsAppliedFor(ctx, watch)
-                    HBandManager.note("Watch health & fall switches turned on")
                 }
                 Log.i(TAG, "defaults applied: ${settings?.get("switches")} auto=$autoMeasure")
                 done(mapOf("settings" to settings, "autoMeasure" to autoMeasure), null)
