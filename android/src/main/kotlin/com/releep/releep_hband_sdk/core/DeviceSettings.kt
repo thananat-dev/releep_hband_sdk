@@ -1,0 +1,459 @@
+package com.releep.releep_hband_sdk.core
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import com.inuker.bluetooth.library.Code
+import com.veepoo.protocol.VPOperateManager
+import com.veepoo.protocol.listener.base.IBleWriteResponse
+import com.veepoo.protocol.listener.data.IAutoMeasureSettingDataListener
+import com.veepoo.protocol.listener.data.ICustomSettingDataListener
+import com.veepoo.protocol.model.datas.AutoMeasureData
+import com.veepoo.protocol.model.enums.ECustomStatus
+import com.veepoo.protocol.model.enums.EFunctionStatus
+import com.veepoo.protocol.model.settings.CustomSetting
+import com.veepoo.protocol.model.settings.CustomSettingData
+import com.veepoo.protocol.shareprence.VpSpGetUtil
+
+/**
+ * Switches stored on the watch itself:
+ *
+ *  - **Custom setting** (`readCustomSetting` / `changeCustomSetting`): on/off of watch
+ *    features, incl. fall detection and the automatic health detections.
+ *  - **Auto measure** (`readAutoMeasureSettingData` / `setAutoMeasureSettingData`):
+ *    per health type, whether the watch measures by itself, in which time slot and how often.
+ *
+ * A newly paired watch gets [DEFAULT_ON] + every auto-measure switch turned on once
+ * (see [applyDefaults]); what the user changes afterwards is kept.
+ *
+ * All callbacks are delivered on the main thread.
+ */
+object DeviceSettings {
+
+    private const val TAG = "HBandSettings"
+    private const val OP_TIMEOUT_MS = 15_000L
+
+    // Switch states sent to Dart.
+    const val ON = "on"
+    const val OFF = "off"
+    const val SUPPORTED = "supported" // supported, state not reported
+    const val UNSUPPORTED = "unsupported"
+    const val UNKNOWN = "unknown"
+
+    private val main = Handler(Looper.getMainLooper())
+
+    @Volatile private var running = false
+
+    /** Last custom setting the watch reported (password sync, read or change). */
+    private var lastCustom: CustomSettingData? = null
+
+    /** A settings command owns the SDK (see [HBandManager.isBusy]). */
+    fun isRunning(): Boolean = running
+
+    // ===================================================================
+    // Switch table: Dart key → CustomSettingData getter / setter
+    // ===================================================================
+
+    private class Switch(
+        val get: (CustomSettingData) -> EFunctionStatus?,
+        val set: (CustomSettingData, EFunctionStatus) -> Unit,
+    )
+
+    private val SWITCHES: Map<String, Switch> = linkedMapOf(
+        "fallDetection" to Switch({ it.fallDetection }, { d, v -> d.fallDetection = v }),
+        "sos" to Switch({ it.getSOS() }, { d, v -> d.setSOS(v) }),
+        "autoHeartDetect" to Switch({ it.autoHeartDetect }, { d, v -> d.autoHeartDetect = v }),
+        "autoBpDetect" to Switch({ it.autoBpDetect }, { d, v -> d.autoBpDetect = v }),
+        "lowSpo2hRemain" to Switch({ it.lowSpo2hRemain }, { d, v -> d.lowSpo2hRemain = v }),
+        "autoHrv" to Switch({ it.autoHrv }, { d, v -> d.autoHrv = v }),
+        "autoTemperatureDetect" to Switch({ it.autoTemperatureDetect }, { d, v -> d.autoTemperatureDetect = v }),
+        "bloodGlucoseDetection" to Switch({ it.bloodGlucoseDetection }, { d, v -> d.bloodGlucoseDetection = v }),
+        "stressDetect" to Switch({ it.stressDetect }, { d, v -> d.stressDetect = v }),
+        "metDetect" to Switch({ it.getMETDetect() }, { d, v -> d.setMETDetect(v) }),
+        "bloodComponentDetect" to Switch({ it.bloodComponentDetect }, { d, v -> d.bloodComponentDetect = v }),
+        "ppg" to Switch({ it.ppg }, { d, v -> d.ppg = v }),
+        "sportOverRemain" to Switch({ it.sportOverRemain }, { d, v -> d.sportOverRemain = v }),
+        "disconnectRemind" to Switch({ it.disconnectRemind }, { d, v -> d.disconnectRemind = v }),
+        "ecgAlwaysOpen" to Switch({ it.ecgAlwaysOpen }, { d, v -> d.ecgAlwaysOpen = v }),
+        "voiceBpHeart" to Switch({ it.voiceBpHeart }, { d, v -> d.voiceBpHeart = v }),
+        "autoIncall" to Switch({ it.autoIncall }, { d, v -> d.autoIncall = v }),
+        "findPhoneUi" to Switch({ it.findPhoneUi }, { d, v -> d.findPhoneUi = v }),
+        "secondsWatch" to Switch({ it.secondsWatch }, { d, v -> d.secondsWatch = v }),
+        "musicControl" to Switch({ it.musicControl }, { d, v -> d.musicControl = v }),
+        "longClickLockScreen" to Switch({ it.longClickLockScreen }, { d, v -> d.longClickLockScreen = v }),
+        "messageScreenLight" to Switch({ it.messageScreenLight }, { d, v -> d.messageScreenLight = v }),
+        "skin" to Switch({ it.skin }, { d, v -> d.skin = v }),
+        "metricSystem" to Switch({ it.metricSystem }, { d, v -> d.metricSystem = v }),
+    )
+
+    /**
+     * Turned on for a newly paired watch: emergencies + every automatic health detection.
+     * Not included on purpose: auto-answer calls, ECG always on (battery), voice read-out
+     * and UI / unit switches.
+     */
+    val DEFAULT_ON: List<String> = listOf(
+        "fallDetection",
+        "sos",
+        "autoHeartDetect",
+        "autoBpDetect",
+        "lowSpo2hRemain",
+        "autoHrv",
+        "autoTemperatureDetect",
+        "bloodGlucoseDetection",
+        "stressDetect",
+        "metDetect",
+        "bloodComponentDetect",
+        "ppg",
+        "sportOverRemain",
+        "disconnectRemind",
+    )
+
+    val KEYS: Set<String> get() = SWITCHES.keys
+
+    // ===================================================================
+    // Session hooks (called by HBandManager)
+    // ===================================================================
+
+    /** The password sync reports the custom setting as its last step. */
+    fun onPasswordSyncReport(data: CustomSettingData?) {
+        if (data != null && data.status != ECustomStatus.FAIL) lastCustom = data
+    }
+
+    fun onSessionReady() {
+        defaultAttempts = 0
+        main.removeCallbacks(defaultsRunnable)
+        // After the SOS-call-count default (5 s) and the first app commands.
+        main.postDelayed(defaultsRunnable, DEFAULT_FIRST_DELAY_MS)
+    }
+
+    fun reset() {
+        lastCustom = null
+        defaultAttempts = 0
+        main.removeCallbacks(defaultsRunnable)
+    }
+
+    // ===================================================================
+    // Custom setting (feature switches)
+    // ===================================================================
+
+    /** Reads every switch from the watch. Result: see [customToMap]. */
+    fun read(context: Context, done: (Map<String, Any?>?, String?) -> Unit) {
+        precheck()?.let { return done(null, it) }
+        readRaw { data, error -> done(data?.let { customToMap(context, it) }, error) }
+    }
+
+    /**
+     * Sets [changes] (key → on) in one write. Switches the watch does not support are skipped
+     * and listed under `skipped`; when none of them is supported the result is `UNSUPPORTED`.
+     * Unknown keys → `INVALID_ARGUMENT`.
+     */
+    fun update(context: Context, changes: Map<String, Boolean>, done: (Map<String, Any?>?, String?) -> Unit) {
+        val unknown = changes.keys - SWITCHES.keys
+        if (unknown.isNotEmpty() || changes.isEmpty()) return done(null, "INVALID_ARGUMENT")
+        precheck()?.let { return done(null, it) }
+        // Always start from a fresh read: the write sends every switch, so a stale copy
+        // would undo changes made on the watch itself.
+        readRaw { current, readError ->
+            if (current == null) return@readRaw done(null, readError ?: "FAILED")
+            val skipped = mutableListOf<String>()
+            var changed = false
+            for ((key, on) in changes) {
+                val sw = SWITCHES.getValue(key)
+                val status = sw.get(current)
+                if (!isSupported(status)) {
+                    skipped += key
+                    continue
+                }
+                val wanted = if (on) EFunctionStatus.SUPPORT_OPEN else EFunctionStatus.SUPPORT_CLOSE
+                if (status != wanted) {
+                    sw.set(current, wanted)
+                    changed = true
+                }
+            }
+            if (skipped.size == changes.size) return@readRaw done(null, "UNSUPPORTED")
+            if (!changed) {
+                return@readRaw done(customToMap(context, current) + ("skipped" to skipped), null)
+            }
+            writeRaw(current) { written, writeError ->
+                if (written == null) return@writeRaw done(null, writeError ?: "FAILED")
+                done(customToMap(context, written) + ("skipped" to skipped), null)
+            }
+        }
+    }
+
+    private fun isSupported(status: EFunctionStatus?) =
+        status == EFunctionStatus.SUPPORT || status == EFunctionStatus.SUPPORT_OPEN ||
+            status == EFunctionStatus.SUPPORT_CLOSE
+
+    private fun statusName(status: EFunctionStatus?) = when (status) {
+        EFunctionStatus.SUPPORT_OPEN -> ON
+        EFunctionStatus.SUPPORT_CLOSE -> OFF
+        EFunctionStatus.SUPPORT -> SUPPORTED
+        EFunctionStatus.UNSUPPORT -> UNSUPPORTED
+        else -> UNKNOWN
+    }
+
+    private fun customToMap(context: Context, data: CustomSettingData): Map<String, Any?> {
+        val switches = LinkedHashMap<String, String>()
+        for ((key, sw) in SWITCHES) {
+            switches[key] = statusName(try { sw.get(data) } catch (_: Throwable) { null })
+        }
+        // Some firmwares report fall detection only through the function package.
+        if (switches["fallDetection"] == UNKNOWN && !flag { VpSpGetUtil.getVpSpVariInstance(context).isSupportFallDetection }) {
+            switches["fallDetection"] = UNSUPPORTED
+        }
+        return mapOf(
+            "switches" to switches,
+            "is24Hour" to (try { data.is24Hour() } catch (_: Throwable) { true }),
+            "temperatureUnit" to (try { data.temperatureUnit?.name } catch (_: Throwable) { null }),
+        )
+    }
+
+    private fun readRaw(done: (CustomSettingData?, String?) -> Unit) {
+        run(done) { finish ->
+            val listener = ICustomSettingDataListener { data ->
+                if (data == null || data.status == ECustomStatus.FAIL) {
+                    finish(null, "FAILED")
+                } else {
+                    lastCustom = data
+                    finish(data, null)
+                }
+            }
+            VPOperateManager.getInstance().readCustomSetting(writeResponse(finish), listener)
+        }
+    }
+
+    private fun writeRaw(data: CustomSettingData, done: (CustomSettingData?, String?) -> Unit) {
+        run(done) { finish ->
+            val listener = ICustomSettingDataListener { reported ->
+                if (reported?.status == ECustomStatus.FAIL) {
+                    finish(null, "FAILED")
+                } else {
+                    // Some firmwares answer with an empty copy — keep what was sent then.
+                    val result = if (reported?.fallDetection != null || reported?.autoHeartDetect != null) reported else data
+                    lastCustom = result
+                    finish(result, null)
+                }
+            }
+            VPOperateManager.getInstance().changeCustomSetting(writeResponse(finish), listener, CustomSetting(data))
+        }
+    }
+
+    // ===================================================================
+    // Auto measure (per health type: on/off, time slot, interval)
+    // ===================================================================
+
+    fun readAutoMeasure(context: Context, done: (List<Map<String, Any?>>?, String?) -> Unit) {
+        precheck()?.let { return done(null, it) }
+        if (!flag { VpSpGetUtil.getVpSpVariInstance(context).isSupportAutoMeasure }) return done(null, "UNSUPPORTED")
+        readAutoMeasureRaw { list, error -> done(list?.map { it.toMap() }, error) }
+    }
+
+    /**
+     * Changes one auto-measure entry ([type] = `EAutoMeasureType` name, e.g. `PULSE_RATE`).
+     * Null arguments keep the current value. Times are minutes of the day; the watch
+     * clamps them to its supported range and step. Returns the new list.
+     */
+    fun updateAutoMeasure(
+        context: Context,
+        type: String,
+        enabled: Boolean?,
+        startMinute: Int?,
+        endMinute: Int?,
+        interval: Int?,
+        done: (List<Map<String, Any?>>?, String?) -> Unit,
+    ) {
+        precheck()?.let { return done(null, it) }
+        if (!flag { VpSpGetUtil.getVpSpVariInstance(context).isSupportAutoMeasure }) return done(null, "UNSUPPORTED")
+        readAutoMeasureRaw { list, readError ->
+            if (list == null) return@readAutoMeasureRaw done(null, readError ?: "FAILED")
+            val item = list.firstOrNull { it.funType.name == type }
+                ?: return@readAutoMeasureRaw done(null, "UNSUPPORTED")
+            if (!item.apply(enabled, startMinute, endMinute, interval)) {
+                return@readAutoMeasureRaw done(list.map { it.toMap() }, null)
+            }
+            writeAutoMeasureRaw(item) { error ->
+                if (error != null) return@writeAutoMeasureRaw done(null, error)
+                done(list.map { it.toMap() }, null)
+            }
+        }
+    }
+
+    /** Returns true when something changed. */
+    private fun AutoMeasureData.apply(enabled: Boolean?, start: Int?, end: Int?, interval: Int?): Boolean {
+        var changed = false
+        if (enabled != null && isSwitchOpen != enabled) {
+            isSwitchOpen = enabled
+            changed = true
+        }
+        if (isSlotModify) {
+            val low = supportStartMinute
+            val high = maxOf(supportEndMinute, low)
+            start?.coerceIn(low, high)?.let { if (it != currentStartMinute) { currentStartMinute = it; changed = true } }
+            end?.coerceIn(low, high)?.let { if (it != currentEndMinute) { currentEndMinute = it; changed = true } }
+        }
+        if (isIntervalModify && interval != null) {
+            val step = maxOf(stepUnit, 1)
+            val rounded = maxOf(step, (interval / step) * step)
+            if (rounded != measureInterval) {
+                measureInterval = rounded
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private fun AutoMeasureData.toMap(): Map<String, Any?> = mapOf(
+        "type" to funType.name,
+        "enabled" to isSwitchOpen,
+        "startMinute" to currentStartMinute,
+        "endMinute" to currentEndMinute,
+        "interval" to measureInterval,
+        "supportStartMinute" to supportStartMinute,
+        "supportEndMinute" to supportEndMinute,
+        "stepUnit" to stepUnit,
+        "slotModifiable" to isSlotModify,
+        "intervalModifiable" to isIntervalModify,
+    )
+
+    private fun readAutoMeasureRaw(done: (List<AutoMeasureData>?, String?) -> Unit) {
+        run(done) { finish ->
+            val listener = object : IAutoMeasureSettingDataListener {
+                override fun onSettingDataChange(list: List<AutoMeasureData>?) = finish(list ?: emptyList(), null)
+                override fun onSettingDataChangeFail() = finish(null, "FAILED")
+                override fun onSettingDataChangeSuccess() = Unit
+            }
+            VPOperateManager.getInstance().readAutoMeasureSettingData(writeResponse(finish), listener)
+        }
+    }
+
+    private fun writeAutoMeasureRaw(item: AutoMeasureData, done: (String?) -> Unit) {
+        run<Unit>({ _, error -> done(error) }) { finish ->
+            val listener = object : IAutoMeasureSettingDataListener {
+                override fun onSettingDataChange(list: List<AutoMeasureData>?) = Unit
+                override fun onSettingDataChangeFail() = finish(null, "FAILED")
+                override fun onSettingDataChangeSuccess() = finish(Unit, null)
+            }
+            VPOperateManager.getInstance().setAutoMeasureSettingData(writeResponse(finish), item, listener)
+        }
+    }
+
+    // ===================================================================
+    // Defaults for a newly paired watch
+    // ===================================================================
+
+    private const val DEFAULT_FIRST_DELAY_MS = 8_000L
+    private const val DEFAULT_RETRY_MS = 20_000L
+    private const val DEFAULT_MAX_ATTEMPTS = 6
+    private var defaultAttempts = 0
+    private val defaultsRunnable = Runnable { applyDefaults(force = false) { _, _ -> } }
+
+    /**
+     * Turns on [DEFAULT_ON] and every auto-measure switch. Runs once per paired watch by
+     * itself ([force] = false); with [force] it runs now (e.g. "turn everything on" in the app).
+     * Result: `{"settings": <customToMap>, "autoMeasure": [..]}`.
+     */
+    fun applyDefaults(force: Boolean, done: (Map<String, Any?>?, String?) -> Unit) {
+        val ctx = HBandManager.appContext() ?: return done(null, "NOT_READY")
+        val watch = WatchSession.mac(ctx)
+        if (!force && (watch.isEmpty() || WatchSession.deviceDefaultsAppliedFor(ctx) == watch)) {
+            return done(null, null)
+        }
+        if (!force) defaultAttempts++
+        update(ctx, DEFAULT_ON.associateWith { true }) { settings, error ->
+            if (settings == null && error != "UNSUPPORTED") {
+                if (!force) defaultsFailed(error)
+                return@update done(null, error)
+            }
+            enableAllAutoMeasure(ctx) { autoMeasure, autoError ->
+                if (autoError != null && autoError != "UNSUPPORTED") {
+                    if (!force) defaultsFailed(autoError)
+                    return@enableAllAutoMeasure done(null, autoError)
+                }
+                if (!force) {
+                    WatchSession.setDeviceDefaultsAppliedFor(ctx, watch)
+                    HBandManager.note("Watch health & fall switches turned on")
+                }
+                Log.i(TAG, "defaults applied: ${settings?.get("switches")} auto=$autoMeasure")
+                done(mapOf("settings" to settings, "autoMeasure" to autoMeasure), null)
+            }
+        }
+    }
+
+    private fun defaultsFailed(error: String?) {
+        Log.w(TAG, "defaults failed: $error (attempt $defaultAttempts)")
+        when (error) {
+            "BUSY", "TIMEOUT", "FAILED", "WRITE_FAILED" ->
+                if (defaultAttempts < DEFAULT_MAX_ATTEMPTS) main.postDelayed(defaultsRunnable, DEFAULT_RETRY_MS)
+            else -> Unit // NOT_READY → tried again at the next session ready
+        }
+    }
+
+    /** Opens every auto-measure entry that is off, one write per entry. */
+    private fun enableAllAutoMeasure(context: Context, done: (List<Map<String, Any?>>?, String?) -> Unit) {
+        if (!flag { VpSpGetUtil.getVpSpVariInstance(context).isSupportAutoMeasure }) return done(null, "UNSUPPORTED")
+        precheck()?.let { return done(null, it) }
+        readAutoMeasureRaw { list, error ->
+            if (list == null) return@readAutoMeasureRaw done(null, error ?: "FAILED")
+            val closed = list.filter { !it.isSwitchOpen }
+            fun next(index: Int) {
+                if (index >= closed.size) return done(list.map { it.toMap() }, null)
+                val item = closed[index]
+                item.isSwitchOpen = true
+                writeAutoMeasureRaw(item) { writeError ->
+                    if (writeError != null) {
+                        item.isSwitchOpen = false
+                        Log.w(TAG, "auto measure ${item.funType} on failed: $writeError")
+                    }
+                    next(index + 1)
+                }
+            }
+            next(0)
+        }
+    }
+
+    // ===================================================================
+    // Plumbing
+    // ===================================================================
+
+    private fun precheck(): String? {
+        if (!HBandManager.isReady()) return "NOT_READY"
+        if (running || HBandManager.isBusy() || PhoneFeatures.isOpRunning()) return "BUSY"
+        return null
+    }
+
+    /** Runs one watch command with a timeout; [done] is called once, on the main thread. */
+    private fun <T> run(done: (T?, String?) -> Unit, op: (finish: (T?, String?) -> Unit) -> Unit) {
+        running = true
+        var called = false
+        lateinit var timeout: Runnable
+        val finish: (T?, String?) -> Unit = { value, error ->
+            main.post {
+                if (!called) {
+                    called = true
+                    main.removeCallbacks(timeout)
+                    running = false
+                    done(value, error)
+                }
+            }
+        }
+        timeout = Runnable { finish(null, "TIMEOUT") }
+        main.postDelayed(timeout, OP_TIMEOUT_MS)
+        try {
+            op(finish)
+        } catch (e: Throwable) {
+            Log.e(TAG, "settings command failed: $e")
+            finish(null, "FAILED")
+        }
+    }
+
+    private fun <T> writeResponse(finish: (T?, String?) -> Unit) =
+        IBleWriteResponse { code -> if (code != Code.REQUEST_SUCCESS) finish(null, "WRITE_FAILED") }
+
+    private inline fun flag(block: () -> Boolean): Boolean = try {
+        block()
+    } catch (_: Throwable) {
+        false
+    }
+}

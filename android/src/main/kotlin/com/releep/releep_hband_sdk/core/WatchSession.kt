@@ -22,6 +22,7 @@ object WatchSession {
     private const val KEY_CALL_SOS = "callSosDetection"
     private const val KEY_EMERGENCY_NOTIFICATION = "emergencyNotification"
     private const val KEY_SOS_DEFAULT_FOR = "sosDefaultAppliedFor"
+    private const val KEY_DEVICE_DEFAULTS_FOR = "deviceDefaultsAppliedFor"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -87,6 +88,14 @@ object WatchSession {
 
     fun setSosDefaultAppliedFor(context: Context, mac: String) {
         prefs(context).edit().putString(KEY_SOS_DEFAULT_FOR, mac).apply()
+    }
+
+    /** Watch (MAC) that already got the default health / fall switches (see DeviceSettings). */
+    fun deviceDefaultsAppliedFor(context: Context): String =
+        prefs(context).getString(KEY_DEVICE_DEFAULTS_FOR, "") ?: ""
+
+    fun setDeviceDefaultsAppliedFor(context: Context, mac: String) {
+        prefs(context).edit().putString(KEY_DEVICE_DEFAULTS_FOR, mac).apply()
     }
 
     fun save(context: Context, mac: String, name: String?, password: String?) {

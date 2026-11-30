@@ -46,6 +46,9 @@ object PhoneFeatures {
     private var lastBtInfo: BTInfo? = null
     private var btLink: String? = null // connecting · connected · disconnected · timeout
     private var opRunning = false
+
+    /** A contact / SOS-call-count command is running (see DeviceSettings). */
+    fun isOpRunning(): Boolean = opRunning
     private var autoPairAttempts = 0
     private var lastAutoPairAt = 0L
     private var autoPairPaused = false // user disconnected BT on purpose → wait for the next session

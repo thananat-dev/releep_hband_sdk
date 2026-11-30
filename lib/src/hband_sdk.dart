@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'health.dart';
 import 'models.dart';
 import 'phone.dart';
+import 'settings.dart';
 
 /// Entry point of the plugin. All methods are static; the native side keeps
 /// a single watch session.
@@ -359,6 +360,69 @@ abstract final class HBandSdk {
   static List<HBandContact> _contacts(List<dynamic>? list) => [
     for (final item in list ?? const []) HBandContact.fromMap(item as Map<dynamic, dynamic>),
   ];
+
+  // ---------------------------------------------------------------------------
+  // Watch switches (fall detection, automatic health detection) — Android only
+  // ---------------------------------------------------------------------------
+  //
+  // A newly paired watch gets [HBandDeviceSettingKey.defaults] and every
+  // auto-measure entry turned on once, shortly after the first connection.
+  // Changes made afterwards are kept. iOS throws [MissingPluginException] for now.
+  //
+  // All of these throw [PlatformException] `NOT_READY`, `BUSY` (a health sync /
+  // measurement / contact command is running), `TIMEOUT`, `WRITE_FAILED`,
+  // `FAILED` or `UNSUPPORTED`.
+
+  /// Reads every switch from the watch.
+  static Future<HBandDeviceSettings> getDeviceSettings() async =>
+      HBandDeviceSettings.fromMap(await _method.invokeMapMethod('getDeviceSettings'));
+
+  /// Sets several switches in one write ([HBandDeviceSettingKey] → on). Keys the
+  /// watch does not support are skipped (see [HBandDeviceSettings.skipped]);
+  /// `UNSUPPORTED` when none is supported, `INVALID_ARGUMENT` for unknown keys.
+  static Future<HBandDeviceSettings> setDeviceSettings(Map<String, bool> settings) async =>
+      HBandDeviceSettings.fromMap(await _method.invokeMapMethod('setDeviceSettings', {'settings': settings}));
+
+  static Future<HBandDeviceSettings> setDeviceSetting(String key, bool on) => setDeviceSettings({key: on});
+
+  /// Fall detection on the watch. Fall alerts arrive on [events]
+  /// ([HBandEventType.fallDetected] / emergency alarm).
+  static Future<HBandDeviceSettings> setFallDetection(bool on) =>
+      setDeviceSetting(HBandDeviceSettingKey.fallDetection, on);
+
+  /// Turns on [HBandDeviceSettingKey.defaults] and every auto-measure entry now.
+  static Future<({HBandDeviceSettings? settings, List<HBandAutoMeasureSetting> autoMeasure})>
+  enableDefaultDeviceSettings() async {
+    final map = await _method.invokeMapMethod<String, dynamic>('enableDefaultDeviceSettings');
+    final settings = map?['settings'] as Map?;
+    return (
+      settings: settings == null ? null : HBandDeviceSettings.fromMap(settings),
+      autoMeasure: HBandAutoMeasureSetting.listFrom(map?['autoMeasure'] as List?),
+    );
+  }
+
+  /// The watch's automatic measurement schedule (`UNSUPPORTED` on watches without one).
+  static Future<List<HBandAutoMeasureSetting>> getAutoMeasureSettings() async =>
+      HBandAutoMeasureSetting.listFrom(await _method.invokeListMethod('getAutoMeasureSettings'));
+
+  /// Changes one schedule entry ([type] = [HBandAutoMeasureType]); null keeps the
+  /// current value. Times are minutes of the day; the watch's range / step apply.
+  /// Returns the whole schedule.
+  static Future<List<HBandAutoMeasureSetting>> setAutoMeasureSetting(
+    String type, {
+    bool? enabled,
+    int? startMinute,
+    int? endMinute,
+    int? interval,
+  }) async => HBandAutoMeasureSetting.listFrom(
+    await _method.invokeListMethod('setAutoMeasureSetting', {
+      'type': type,
+      'enabled': enabled,
+      'startMinute': startMinute,
+      'endMinute': endMinute,
+      'interval': interval,
+    }),
+  );
 
   // ---------------------------------------------------------------------------
   // Diagnostics / platform specifics

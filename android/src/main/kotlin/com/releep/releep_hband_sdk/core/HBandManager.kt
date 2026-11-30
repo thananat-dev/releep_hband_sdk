@@ -378,9 +378,12 @@ object HBandManager {
             },
             emptyFunctionListener,
             emptySocialListener,
-            ICustomSettingDataListener {
+            ICustomSettingDataListener { data ->
                 // Last callback of the sync — the session is fully usable now.
-                main.post { onSessionReady(mac, name, password) }
+                main.post {
+                    DeviceSettings.onPasswordSyncReport(data)
+                    onSessionReady(mac, name, password)
+                }
             },
             password,
             is24Hour,
@@ -397,6 +400,7 @@ object HBandManager {
         recordStatus("Watch session ready (${name ?: mac})")
         finishConnect(true, null)
         PhoneFeatures.onSessionReady()
+        DeviceSettings.onSessionReady()
         if (WatchSession.isGuardEnabled(ctx)) {
             startMonitoring(ctx)
             GuardService.start(ctx)
@@ -449,6 +453,7 @@ object HBandManager {
         currentName = null
         clearEvents()
         PhoneFeatures.reset()
+        DeviceSettings.reset()
         WatchSession.forget(context)
         GuardService.stop(context)
         setState(STATE_DISCONNECTED, null)
@@ -947,7 +952,7 @@ object HBandManager {
     private var activeMeasure: HealthMeasure? = null
 
     /** A sync or measurement owns the SDK — it can only run one command at a time. */
-    fun isBusy(): Boolean = activeSync != null || activeMeasure != null
+    fun isBusy(): Boolean = activeSync != null || activeMeasure != null || DeviceSettings.isRunning()
 
     fun isReady(): Boolean = sessionSynced && linkConnected
 
