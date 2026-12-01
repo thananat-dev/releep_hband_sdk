@@ -78,16 +78,20 @@ abstract final class HBandSdk {
   /// [watchId] / [watchName]: the watch being looked for (MAC + name). On iOS a
   /// watch whose link iOS already holds (e.g. connected for calls) does not
   /// advertise; with these it is still reported, as [watchId], when no saved
-  /// session identifies it.
+  /// session identifies it. [watchPeripheralId] (iOS CoreBluetooth id of that
+  /// watch on this phone, e.g. saved when it was registered) identifies it more
+  /// reliably than the name, which must be the watch's Bluetooth name.
   static Future<void> startScan({
     Duration timeout = const Duration(seconds: 10),
     String? watchId,
     String? watchName,
+    String? watchPeripheralId,
   }) =>
       _method.invokeMethod('startScan', {
         'timeoutSeconds': timeout.inSeconds,
         if (watchId != null && watchId.isNotEmpty) 'watchId': watchId,
         if (watchName != null && watchName.isNotEmpty) 'watchName': watchName,
+        if (watchPeripheralId != null && watchPeripheralId.isNotEmpty) 'watchPeripheralId': watchPeripheralId,
       });
 
   static Future<void> stopScan() => _method.invokeMethod('stopScan');

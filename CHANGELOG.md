@@ -9,6 +9,10 @@
 * Android health sync: SpO2 is now read on watches whose daily data does not carry it (origin
   protocol < 3, `readSpo2hOriginBySetting`), and the auto-measured SpO2 kept in the 5-minute
   data (`OriginData3.oxygens`) is returned too.
+* iOS `startScan(watchPeripheralId:)`: finds a watch whose link iOS holds (connected for
+  calls, not advertising) by its CoreBluetooth id when no saved session identifies it, e.g.
+  after `forgetWatch` or logging in on a phone that registered the watch before. Before, only an
+  exact match of its Bluetooth name worked there.
 
 ## 0.0.5
 

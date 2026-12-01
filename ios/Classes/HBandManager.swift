@@ -144,7 +144,8 @@ final class HBandManager {
 
     // MARK: - Scan
 
-    func startScan(timeout: TimeInterval, silent: Bool = false, watchId: String? = nil, watchName: String? = nil) {
+    func startScan(timeout: TimeInterval, silent: Bool = false, watchId: String? = nil, watchName: String? = nil,
+                   watchPeripheralId: String? = nil) {
         initialize()
         if scanning { stopScan() }
         scanning = true
@@ -171,7 +172,8 @@ final class HBandManager {
         }
         // A watch whose link iOS already holds (e.g. connected for calls) stops
         // advertising, so the scan above never sees it — offer it from the system.
-        if let (model, id) = systemLinkedWatch(watchId: watchId, watchName: watchName) {
+        if let (model, id) = systemLinkedWatch(watchId: watchId, watchName: watchName,
+                                               watchPeripheralId: watchPeripheralId) {
             report(model, id)
         } else if !silent && watchId == nil {
             // Manual scan for a new watch: list every Veepoo watch iOS holds. No
@@ -591,12 +593,14 @@ final class HBandManager {
         return central.retrieveConnectedPeripherals(withServices: HBandManager.watchServices)
     }
 
-    private func systemLinkedWatch(watchId: String?, watchName: String?) -> (VPPeripheralModel, String)? {
+    private func systemLinkedWatch(watchId: String?, watchName: String?,
+                                   watchPeripheralId: String? = nil) -> (VPPeripheralModel, String)? {
         let isSessionWatch = HBandSession.isConfigured && (watchId == nil
             || watchId?.uppercased() == HBandSession.scanId?.uppercased()
             || watchId?.uppercased() == HBandSession.deviceId?.uppercased())
         let id = isSessionWatch ? HBandSession.scanId : watchId
-        let peripheralId = isSessionWatch ? HBandSession.peripheralId : nil
+        let peripheralId = (isSessionWatch ? HBandSession.peripheralId : nil)
+            ?? watchPeripheralId.flatMap { $0.isEmpty ? nil : $0.uppercased() }
         let name = isSessionWatch && !HBandSession.name.isEmpty ? HBandSession.name : watchName
         guard let id = id, !id.isEmpty else { return nil }
 
@@ -604,13 +608,10 @@ final class HBandManager {
         NSLog("HBand linked by iOS: %@ (looking for %@ name=%@ peripheralId=%@)",
               linked.map { "\($0.name ?? "?") \($0.identifier.uuidString)" }.description,
               id, name ?? "nil", peripheralId ?? "nil")
-        let found: CBPeripheral?
-        if let peripheralId = peripheralId {
-            found = linked.first { $0.identifier.uuidString == peripheralId }
-        } else {
-            let named = linked.filter { name != nil && !name!.isEmpty && $0.name == name }
-            found = named.count == 1 ? named[0] : nil
-        }
+        // Peripheral id first; else the name, when exactly one linked watch has it.
+        let named = linked.filter { name != nil && !name!.isEmpty && $0.name == name }
+        let found = peripheralId.flatMap { id in linked.first { $0.identifier.uuidString == id } }
+            ?? (named.count == 1 ? named[0] : nil)
         guard let found = found, let model = VPPeripheralModel(peripher: found) else { return nil }
         recordStatus("Watch linked by iOS — connecting without scan")
         return (model, id)
