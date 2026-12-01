@@ -1,3 +1,15 @@
+## Unreleased
+
+* SpO2 auto detection switch `HBandDeviceSettingKey.spo2AutoDetect` (Android + iOS). It is the
+  watch's own SpO2 measurement (night slot); without it SpO2 is only measured on demand and a
+  health sync returns no SpO2 records. Android: `readSpo2hAutoDetect` / `settingSpo2hAutoDetect`
+  (keeps the slot on the watch, 22:00–08:00 when none is set). iOS: base function switch 1000
+  (`VPSettingAutomaticOxygenTest`). Part of `HBandDeviceSettingKey.defaults`, so
+  `enableDefaultDeviceSettings` turns it on.
+* Android health sync: SpO2 is now read on watches whose daily data does not carry it (origin
+  protocol < 3, `readSpo2hOriginBySetting`), and the auto-measured SpO2 kept in the 5-minute
+  data (`OriginData3.oxygens`) is returned too.
+
 ## 0.0.5
 
 * `findWatch` / `stopFindWatch` (Android + iOS).
