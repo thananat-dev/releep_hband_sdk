@@ -10,6 +10,15 @@
   arriving (data callbacks count as activity, 60 s idle limit).
 * Android: when pairing call Bluetooth gets no answer (watch still tied to a previous phone),
   the watch's call Bluetooth is switched off and on, then paired again.
+* Android: a phone bond with the watch that lists no call/audio profiles (e.g. made over BLE
+  only) is removed before pairing call Bluetooth again — Android refuses every connect on it.
+* Android: call Bluetooth auto-pair waits 8 s after the BLE session is ready (a bonded watch
+  reconnects by itself), ignores reports from a dropped link, and no longer stays blocked on a
+  connect that never reported back (45 s).
+* `forgetWatch` also disconnects call Bluetooth and removes the phone's Classic bond (Android).
+* Phone Bluetooth off/on (Android + iOS): the session is marked disconnected while Bluetooth is
+  off and restored automatically 2 s after it is back on. Android: a restore that stalls is
+  dropped and retried after 30 s instead of blocking the watchdog.
 
 ## 0.0.4
 

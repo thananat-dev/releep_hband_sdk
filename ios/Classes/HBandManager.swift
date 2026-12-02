@@ -111,10 +111,15 @@ final class HBandManager {
         ble.vpBleConnectStateChangeBlock = { [weak self] connectState in
             DispatchQueue.main.async { self?.onGlobalConnectState(connectState.rawValue) }
         }
+        ble.vpBleCentralManageChangeBlock = { [weak self] bleState in
+            DispatchQueue.main.async { self?.onPhoneBluetoothState(bleState) }
+        }
         // A watch SOS call may have started while the app was suspended.
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
-                                               object: nil, queue: .main) { _ in
+                                               object: nil, queue: .main) { [weak self] _ in
             CallSosDetector.shared.checkOngoingCalls()
+            // Timers do not run while suspended: reconnect now instead of at the next tick.
+            if let self = self, self.state != HBandManager.stateReady { self.autoRestore() }
         }
     }
 
@@ -306,6 +311,27 @@ final class HBandManager {
             fail("Connection timed out")
         case 7: // BleConfirmTimeout
             fail("Not confirmed on the watch in time")
+        default:
+            break
+        }
+    }
+
+    /// Phone Bluetooth off: say so and stop waiting on the link. Back on: reconnect
+    /// after a short settle instead of waiting for the next watchdog tick.
+    private func onPhoneBluetoothState(_ bleState: VPCentralManagerState) {
+        switch bleState {
+        case .poweredOff:
+            activeSync?.abort("phone Bluetooth off")
+            restoreTimer?.invalidate()
+            restoreTimer = nil
+            restoreInProgress = false
+            guard HBandSession.isConfigured else { return }
+            setState(HBandManager.stateDisconnected, "Bluetooth is off")
+            recordStatus("Phone Bluetooth off — will reconnect when it is back on")
+        case .poweredOn:
+            guard HBandSession.isConfigured, state != HBandManager.stateReady else { return }
+            recordStatus("Phone Bluetooth on — reconnecting the watch")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.autoRestore() }
         default:
             break
         }

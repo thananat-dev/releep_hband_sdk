@@ -1,6 +1,10 @@
 package com.releep.releep_hband_sdk.core
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -194,9 +198,62 @@ object HBandManager {
             // incoming frame to ble_change.txt only while this logger runs.
             VPLocalLogger.startMonitor(ctx)
             PhoneFeatures.init()
+            registerBluetoothStateReceiver(ctx)
             sdkReady = true
         } catch (e: Exception) {
             Log.e(TAG, "SDK init failed: $e")
+        }
+    }
+
+    // ===================================================================
+    // Phone Bluetooth on / off
+    // ===================================================================
+
+    /** After Bluetooth comes back on, the BLE stack needs a moment before it can connect. */
+    private const val BT_ON_SETTLE_MS = 2_000L
+    private val restoreAfterBtOn = Runnable { if (monitoring) autoRestoreConnection() }
+
+    private fun registerBluetoothStateReceiver(ctx: Context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                if (intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+                when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
+                    BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> main.post { onBluetoothOff() }
+                    BluetoothAdapter.STATE_ON -> main.post {
+                        if (!WatchSession.isConfigured(ctx)) return@post
+                        recordStatus("Phone Bluetooth on — reconnecting the watch")
+                        main.removeCallbacks(restoreAfterBtOn)
+                        main.postDelayed(restoreAfterBtOn, BT_ON_SETTLE_MS)
+                    }
+                }
+            }
+        }
+        try {
+            ctx.registerReceiver(receiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
+        } catch (e: Exception) {
+            Log.w(TAG, "Bluetooth state receiver failed: $e")
+        }
+    }
+
+    /** The link is gone with the radio: end what waits on it and say why. */
+    private fun onBluetoothOff() {
+        main.removeCallbacks(restoreAfterBtOn)
+        main.removeCallbacks(restoreStalled)
+        // Clear the SDK's link record, or after Bluetooth is back it may still
+        // count the dead link as connected and skip the real reconnect.
+        try {
+            VPOperateManager.getInstance().disconnectWatch(IBleWriteResponse { })
+        } catch (_: Exception) {
+        }
+        val wasLinked = linkConnected || state == STATE_READY
+        PhoneFeatures.onLinkLost()
+        linkConnected = false
+        sessionSynced = false
+        restoreInProgress = false
+        activeSync?.abort("phone Bluetooth off")
+        if (app?.let { WatchSession.isConfigured(it) } == true && (wasLinked || state != STATE_DISCONNECTED)) {
+            setState(STATE_DISCONNECTED, "Bluetooth is off")
+            recordStatus("Phone Bluetooth off — will reconnect when it is back on")
         }
     }
 
@@ -393,6 +450,7 @@ object HBandManager {
     private fun onSessionReady(mac: String, name: String?, password: String) {
         val ctx = app ?: return
         sessionSynced = true
+        main.removeCallbacks(restoreStalled)
         restoreInProgress = false
         linkConnected = true
         WatchSession.save(ctx, mac, name, password)
@@ -443,6 +501,8 @@ object HBandManager {
             VPOperateManager.getInstance().disconnectWatch(IBleWriteResponse { })
         } catch (_: Exception) {
         }
+        // Before the session (and its MAC) is cleared.
+        PhoneFeatures.forgetCallBt(context, WatchSession.mac(context))
         main.removeCallbacksAndMessages(null)
         watchdogStarted = false
         linkConnected = false
@@ -544,7 +604,8 @@ object HBandManager {
         main.postDelayed(object : Runnable {
             override fun run() {
                 if (!watchdogStarted) return
-                if (monitoring) {
+                // Bluetooth off: nothing to try; the state receiver reconnects when it is back on.
+                if (monitoring && isBluetoothEnabled()) {
                     refreshLinkState()
                     if (!(linkConnected && sessionSynced) && !restoreInProgress && pendingConnect == null && !isBusy()) {
                         autoRestoreConnection()
@@ -569,6 +630,11 @@ object HBandManager {
         currentName = name
         restoreInProgress = true
         recordStatus("Auto-restoring watch session…")
+        // A restore can hang (e.g. right after phone Bluetooth came back on, the SDK
+        // keeps a half-open link and the password check never answers). Without a
+        // limit restoreInProgress stays true and the watchdog never retries.
+        main.removeCallbacks(restoreStalled)
+        main.postDelayed(restoreStalled, RESTORE_TIMEOUT_MS)
         val manager = VPOperateManager.getInstance()
         // Reconnect → no confirmation prompt on the watch.
         manager.setDeviceShowConfirm(false)
@@ -594,7 +660,25 @@ object HBandManager {
         })
     }
 
+    private const val RESTORE_TIMEOUT_MS = 30_000L
+
+    private val restoreStalled = Runnable {
+        if (!restoreInProgress || state == STATE_READY) return@Runnable
+        Log.w(TAG, "auto-restore stalled — dropping the link and retrying")
+        recordStatus("Reconnect stalled — retrying")
+        try {
+            VPOperateManager.getInstance().disconnectWatch(IBleWriteResponse { })
+        } catch (_: Exception) {
+        }
+        linkConnected = false
+        sessionSynced = false
+        restoreFailed()
+        // Retry soon instead of waiting for the next watchdog tick.
+        main.postDelayed({ if (monitoring && isBluetoothEnabled()) autoRestoreConnection() }, 3_000L)
+    }
+
     private fun restoreFailed() {
+        main.removeCallbacks(restoreStalled)
         restoreInProgress = false
         if (state != STATE_PASSWORD_FAILED) setState(STATE_DISCONNECTED, "Watch not reachable — retrying")
     }
@@ -616,6 +700,7 @@ object HBandManager {
                     Constants.STATUS_DISCONNECTED -> {
                         linkConnected = false
                         sessionSynced = false
+                        PhoneFeatures.onLinkLost()
                         // A sync waiting on a dead link would stay BUSY until
                         // every step timed out — end it now.
                         activeSync?.abort("watch disconnected")
