@@ -1,4 +1,4 @@
-## Unreleased
+## 0.0.5
 
 * `findWatch` / `stopFindWatch` (Android + iOS).
 * `restartWatch`, `powerOffWatch`, `factoryResetWatch` (Android + iOS).
