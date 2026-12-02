@@ -440,8 +440,8 @@ abstract final class HBandSdk {
   // ---------------------------------------------------------------------------
 
   /// Makes the watch vibrate / ring so the user can find it. Returns `finding`
-  /// (alert running) or `found` (the watch confirmed it). Android only: iOS
-  /// throws `UNSUPPORTED`. Other errors: `NOT_READY`, `BUSY`, `NOT_FOUND`,
+  /// (alert running) or `found` (the watch confirmed it). Throws `UNSUPPORTED`
+  /// on watches without it. Other errors: `NOT_READY`, `BUSY`, `NOT_FOUND`,
   /// `TIMEOUT`, `WRITE_FAILED`.
   static Future<String?> findWatch() => _method.invokeMethod<String>('findWatch');
 

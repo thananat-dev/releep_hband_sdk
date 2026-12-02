@@ -1,6 +1,6 @@
 ## Unreleased
 
-* `findWatch` / `stopFindWatch` (Android; iOS answers `UNSUPPORTED`).
+* `findWatch` / `stopFindWatch` (Android + iOS).
 * `restartWatch`, `powerOffWatch`, `factoryResetWatch` (Android + iOS).
 * Android: watch switches no longer vary between reads — the read waits for every reply
   packet, and a write keeps every switch it sent when the watch answers with a partial copy.
