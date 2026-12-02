@@ -1,6 +1,7 @@
 package com.releep.releep_hband_sdk.core
 
 import android.Manifest
+import android.bluetooth.BluetoothDevice
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -207,9 +208,53 @@ object PhoneFeatures {
         if (btSupported == false) return "UNSUPPORTED"
         autoPairPaused = false
         val mac = WatchSession.mac(context).takeIf { it.isNotEmpty() } ?: return "NOT_READY"
+        // A restart of the watch's call Bluetooth is running: it connects when done.
+        if (restartingBt) return null
+        val failedBefore = btLink == "timeout" || btLink == "disconnected" || autoPairAttempts >= 2
+        if (failedBefore) {
+            // Paging the watch got no answer (PAGE_TIMEOUT): its call Bluetooth is not
+            // accepting connections, e.g. still tied to a phone it was paired with before
+            // ("has pair info"). Switching it off and on again makes it connectable.
+            restartWatchBt {
+                Log.i(TAG, "call Bluetooth: connecting $mac after restart")
+                VPOperateManager.getInstance().connectBT(mac, BluetoothDevice.TRANSPORT_BREDR, btConnectionListener)
+            }
+            setLink("connecting")
+            return null
+        }
+        Log.i(TAG, "call Bluetooth: connecting $mac")
         VPOperateManager.getInstance().connectBT(mac, btConnectionListener)
         return null
     }
+
+    private var restartingBt = false
+
+    /** Turns the watch's call Bluetooth off, then on again (and auto-reconnect on), then calls [then]. */
+    private fun restartWatchBt(then: () -> Unit) {
+        restartingBt = true
+        HBandManager.note("Restarting the watch's call Bluetooth before pairing")
+        val manager = VPOperateManager.getInstance()
+        val ignore = IBleWriteResponse { code -> Log.d(TAG, "BT switch write: $code") }
+        try {
+            manager.setBTSwitchStatus(false, ignore)
+        } catch (e: Throwable) {
+            Log.w(TAG, "BT switch off failed: $e")
+        }
+        main.postDelayed({
+            try {
+                manager.setBTSwitchStatus(true, ignore)
+            } catch (e: Throwable) {
+                Log.w(TAG, "BT switch on failed: $e")
+            }
+            main.postDelayed({
+                restartingBt = false
+                then()
+            }, BT_RESTART_ON_MS)
+        }, BT_RESTART_OFF_MS)
+    }
+
+    private const val BT_RESTART_OFF_MS = 2_000L
+    private const val BT_RESTART_ON_MS = 3_000L
 
     fun disconnectBt(context: Context): String? {
         val mac = WatchSession.mac(context).takeIf { it.isNotEmpty() } ?: return "NOT_READY"
@@ -243,6 +288,7 @@ object PhoneFeatures {
     private fun onBtInfo(info: BTInfo) {
         main.post {
             val previous = lastBtInfo?.status
+            Log.i(TAG, "call Bluetooth info: $info")
             btSupported = true
             lastBtInfo = info
             if (info.status == BTInfo.BTStatus.CONNECTED) btLink = "connected"
@@ -345,6 +391,8 @@ object PhoneFeatures {
             return done(null, "UNSUPPORTED")
         }
         withContact(context, id, done) { contact, listener, response ->
+            Log.i(TAG, "set SOS $enabled for $contact")
+            contact.isSettingSOS = enabled
             VPOperateManager.getInstance().setContactSOSState(enabled, contact, listener, response)
         }
     }
@@ -362,6 +410,9 @@ object PhoneFeatures {
             runOp(done) { listener, response -> op(contact, listener, response) }
         }
     }
+
+    /** Last list the watch sent (answer to a "same CRC" read). */
+    private var lastContacts: List<Contact>? = null
 
     private fun readContactsRaw(context: Context, done: (List<Contact>?, String?) -> Unit) {
         val error = precheck(context)
@@ -429,9 +480,19 @@ object PhoneFeatures {
                 }
             }
 
-            override fun onContactOptFailed(opt: EContactOpt) = end(null, "FAILED")
-            override fun onContactReadSuccess(contactList: List<Contact>) = end(contactList, null)
-            override fun onContactReadASSameCRC() = end(emptyList(), null)
+            override fun onContactOptFailed(opt: EContactOpt) {
+                Log.w(TAG, "contact $opt failed")
+                end(null, "FAILED")
+            }
+
+            override fun onContactReadSuccess(contactList: List<Contact>) {
+                Log.i(TAG, "contacts on watch: $contactList")
+                lastContacts = contactList
+                end(contactList, null)
+            }
+
+            // Nothing changed since the last read: hand back that list, not an empty one.
+            override fun onContactReadASSameCRC() = end(lastContacts ?: emptyList(), null)
             override fun onContactReadFailed() = end(null, "FAILED")
         }
         try {

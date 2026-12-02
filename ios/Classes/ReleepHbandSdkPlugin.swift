@@ -276,6 +276,22 @@ public class ReleepHbandSdkPlugin: NSObject, FlutterPlugin, HBandManagerListener
                                        startMinute: args["startMinute"] as? Int, endMinute: args["endMinute"] as? Int,
                                        interval: args["interval"] as? Int, reply(result))
 
+        // MARK: one-shot commands
+        case "findWatch":
+            control.findWatch(reply(result))
+
+        case "stopFindWatch":
+            control.stopFindWatch(reply(result))
+
+        case "restartWatch":
+            control.restart(reply(result))
+
+        case "powerOffWatch":
+            control.powerOff(reply(result))
+
+        case "factoryResetWatch":
+            control.factoryReset(reply(result))
+
         case "getRawFrames":
             // iOS has no SDK frame log; frames are inspected live by HBFrameSniffer.
             result(["incoming": [String](), "outgoing": [String]()])
@@ -293,6 +309,7 @@ public class ReleepHbandSdkPlugin: NSObject, FlutterPlugin, HBandManagerListener
 
     private var phone: PhoneFeatures { PhoneFeatures.shared }
     private var settings: DeviceSettings { DeviceSettings.shared }
+    private var control: DeviceControl { DeviceControl.shared }
 
     private func reply<T>(_ result: @escaping FlutterResult) -> (T?, String?) -> Void {
         return { [weak self] value, error in

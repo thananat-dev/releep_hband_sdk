@@ -214,18 +214,63 @@ object DeviceSettings {
         )
     }
 
+    /**
+     * The watch can answer a read in several notifications, the first ones holding only
+     * part of the switches. Waits [READ_SETTLE_MS] after the last one and keeps the most
+     * complete copy, so the switch list does not change from one read to the next.
+     */
     private fun readRaw(done: (CustomSettingData?, String?) -> Unit) {
         run(done) { finish ->
-            val listener = ICustomSettingDataListener { data ->
-                if (data == null || data.status == ECustomStatus.FAIL) {
-                    finish(null, "FAILED")
-                } else {
+            var best: CustomSettingData? = null
+            var bestCount = -1
+            val settle = Runnable {
+                val data = best
+                if (data == null) finish(null, "FAILED") else {
                     lastCustom = data
                     finish(data, null)
                 }
             }
+            val listener = ICustomSettingDataListener { data ->
+                main.post {
+                    if (data == null || data.status == ECustomStatus.FAIL) {
+                        if (best == null) {
+                            main.removeCallbacks(settle)
+                            finish(null, "FAILED")
+                        }
+                        return@post
+                    }
+                    val count = knownCount(data)
+                    Log.d(TAG, "custom setting reply: $count/${SWITCHES.size} supported ${supportedKeys(data)}")
+                    if (count >= bestCount) {
+                        best = data
+                        bestCount = count
+                    }
+                    main.removeCallbacks(settle)
+                    main.postDelayed(settle, READ_SETTLE_MS)
+                }
+            }
             VPOperateManager.getInstance().readCustomSetting(writeResponse(finish), listener)
         }
+    }
+
+    private const val READ_SETTLE_MS = 800L
+
+    private fun merged(sent: CustomSettingData, reported: CustomSettingData?): CustomSettingData {
+        if (reported == null) return sent
+        for (sw in SWITCHES.values) {
+            val status = try { sw.get(reported) } catch (_: Throwable) { null }
+            if (isSupported(status)) try { sw.set(sent, status!!) } catch (_: Throwable) {}
+        }
+        return sent
+    }
+
+    private fun supportedKeys(data: CustomSettingData): List<String> = SWITCHES.filter { (_, sw) ->
+        isSupported(try { sw.get(data) } catch (_: Throwable) { null })
+    }.keys.toList()
+
+    /** Switches whose support the reply states (supported or not). */
+    private fun knownCount(data: CustomSettingData): Int = SWITCHES.values.count { sw ->
+        isSupported(try { sw.get(data) } catch (_: Throwable) { null })
     }
 
     private fun writeRaw(data: CustomSettingData, done: (CustomSettingData?, String?) -> Unit) {
@@ -234,8 +279,10 @@ object DeviceSettings {
                 if (reported?.status == ECustomStatus.FAIL) {
                     finish(null, "FAILED")
                 } else {
-                    // Some firmwares answer with an empty copy — keep what was sent then.
-                    val result = if (reported?.fallDetection != null || reported?.autoHeartDetect != null) reported else data
+                    // The answer can be partial (switches missing or reported as unsupported):
+                    // start from what was sent and take only the switches the answer states.
+                    val result = merged(sent = data, reported = reported)
+                    Log.d(TAG, "custom setting written, supported: ${supportedKeys(result)}")
                     lastCustom = result
                     finish(result, null)
                 }

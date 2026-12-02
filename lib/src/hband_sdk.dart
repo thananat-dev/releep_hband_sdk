@@ -435,6 +435,29 @@ abstract final class HBandSdk {
   // Diagnostics / platform specifics
   // ---------------------------------------------------------------------------
 
+  // ---------------------------------------------------------------------------
+  // One-shot commands
+  // ---------------------------------------------------------------------------
+
+  /// Makes the watch vibrate / ring so the user can find it. Returns `finding`
+  /// (alert running) or `found` (the watch confirmed it). Android only: iOS
+  /// throws `UNSUPPORTED`. Other errors: `NOT_READY`, `BUSY`, `NOT_FOUND`,
+  /// `TIMEOUT`, `WRITE_FAILED`.
+  static Future<String?> findWatch() => _method.invokeMethod<String>('findWatch');
+
+  /// Stops the alert started by [findWatch].
+  static Future<void> stopFindWatch() => _method.invokeMethod('stopFindWatch');
+
+  /// Restarts the watch; its data is kept. The link drops and the guard
+  /// reconnects once the watch is back.
+  static Future<void> restartWatch() => _method.invokeMethod('restartWatch');
+
+  /// Powers the watch off. The link drops until the user turns it back on.
+  static Future<void> powerOffWatch() => _method.invokeMethod('powerOffWatch');
+
+  /// Clears every record and setting on the watch, which then powers off.
+  static Future<void> factoryResetWatch() => _method.invokeMethod('factoryResetWatch');
+
   /// Last raw BLE frames (`incoming` watch→phone, `outgoing` phone→watch).
   static Future<({List<String> incoming, List<String> outgoing})> getRawFrames({int lines = 30}) async {
     final map = await _method.invokeMapMethod<String, dynamic>('getRawFrames', {'lines': lines});

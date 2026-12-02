@@ -1,3 +1,16 @@
+## Unreleased
+
+* `findWatch` / `stopFindWatch` (Android; iOS answers `UNSUPPORTED`).
+* `restartWatch`, `powerOffWatch`, `factoryResetWatch` (Android + iOS).
+* Android: watch switches no longer vary between reads — the read waits for every reply
+  packet, and a write keeps every switch it sent when the watch answers with a partial copy.
+* Android: contact SOS on/off is applied; a "same CRC" contact read returns the last list
+  instead of an empty one.
+* Android: the daily (5-minute) health read is no longer cut off while day data is still
+  arriving (data callbacks count as activity, 60 s idle limit).
+* Android: when pairing call Bluetooth gets no answer (watch still tied to a previous phone),
+  the watch's call Bluetooth is switched off and on, then paired again.
+
 ## 0.0.4
 
 * Switches stored on the watch (Android + iOS). `getDeviceSettings` / `setDeviceSettings` /

@@ -13,6 +13,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.releep.releep_hband_sdk.core.DeviceControl
 import com.releep.releep_hband_sdk.core.DeviceSettings
 import com.releep.releep_hband_sdk.core.GuardNotifications
 import com.releep.releep_hband_sdk.core.HBandManager
@@ -361,6 +362,13 @@ class ReleepHbandSdkPlugin :
                     reply(result),
                 )
             }
+
+            // ---- one-shot commands ----
+            "findWatch" -> DeviceControl.findWatch(context, reply(result))
+            "stopFindWatch" -> DeviceControl.stopFindWatch(reply(result))
+            "restartWatch" -> DeviceControl.restart(reply(result))
+            "powerOffWatch" -> DeviceControl.powerOff(reply(result))
+            "factoryResetWatch" -> DeviceControl.factoryReset(reply(result))
 
             "getRawFrames" -> result.success(HBandManager.rawFrames(call.argument<Int>("lines") ?: 30))
 

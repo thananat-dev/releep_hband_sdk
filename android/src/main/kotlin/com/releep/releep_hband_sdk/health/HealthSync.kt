@@ -99,6 +99,7 @@ class HealthSync(
      * any progress, instead of waiting for its full timeout (up to minutes).
      */
     private val idleLimitMs = 30_000L
+    private val DAILY_IDLE_LIMIT_MS = 60_000L
     private var idleTimeout: Runnable? = null
     private var idleLimitForStep = 0L
     private var currentStage: String? = null
@@ -170,7 +171,12 @@ class HealthSync(
         stepTimeout = timeout
         main.postDelayed(timeout, step.timeoutMs)
         currentStage = step.name
-        idleLimitForStep = if (step.reportsProgress) minOf(idleLimitMs, step.timeoutMs) else step.timeoutMs
+        idleLimitForStep = when {
+            !step.reportsProgress -> step.timeoutMs
+            // The watch sends a whole day (up to 288 records) at once, ~25 s apart.
+            step.name == "daily" -> minOf(DAILY_IDLE_LIMIT_MS, step.timeoutMs)
+            else -> minOf(idleLimitMs, step.timeoutMs)
+        }
         idleTimeout = Runnable {
             if (!answered) {
                 answered = true
@@ -217,6 +223,11 @@ class HealthSync(
         idleTimeout?.let { main.removeCallbacks(it) }
         idleTimeout = null
         currentStage = null
+    }
+
+    /** Data arrived for [stage] without a progress value: the watch is still answering. */
+    private fun alive(stage: String) {
+        main.post { if (!ended && stage == currentStage) armIdle() }
     }
 
     private fun progress(stage: String, fraction: Float?) {
@@ -313,20 +324,23 @@ class HealthSync(
         if (protocol == 3 || protocol == 5) {
             manager.readOriginDataBySetting(write, object : IOriginData3Listener {
                 override fun onOriginFiveMinuteListDataChange(list: MutableList<OriginData3>?) {
+                    alive("daily")
                     list?.sortedBy { HealthRecords.time(it.date, it.getmTime()) }?.forEach { onOrigin3(it) }
                 }
 
                 override fun onOriginHalfHourDataChange(data: OriginHalfHourData?) {}
 
                 override fun onOriginHRVOriginListDataChange(list: MutableList<HRVOriginData>?) {
+                    alive("daily")
                     list?.forEach { onHrv(it) }
                 }
 
                 override fun onOriginSpo2OriginListDataChange(list: MutableList<Spo2hOriginData>?) {
+                    alive("daily")
                     list?.forEach { onSpo2(it) }
                 }
 
-                override fun onReadOriginProgressDetail(day: Int, date: String?, all: Int, current: Int) {}
+                override fun onReadOriginProgressDetail(day: Int, date: String?, all: Int, current: Int) = alive("daily")
                 override fun onReadOriginProgress(p: Float) = progress("daily", p)
                 override fun onReadOriginComplete() = done(null)
                 override fun onReadTimeout(code: Int) = done("watch timeout ($code)")
@@ -334,11 +348,12 @@ class HealthSync(
         } else {
             manager.readOriginDataBySetting(write, object : IOriginDataListener {
                 override fun onOringinFiveMinuteDataChange(data: OriginData?) {
+                    alive("daily")
                     data?.let { onOrigin(it) }
                 }
 
                 override fun onOringinHalfHourDataChange(data: OriginHalfHourData?) {}
-                override fun onReadOriginProgressDetail(day: Int, date: String?, all: Int, current: Int) {}
+                override fun onReadOriginProgressDetail(day: Int, date: String?, all: Int, current: Int) = alive("daily")
                 override fun onReadOriginProgress(p: Float) = progress("daily", p)
                 override fun onReadOriginComplete() = done(null)
                 override fun onReadTimeout(code: Int) = done("watch timeout ($code)")
@@ -594,7 +609,7 @@ class HealthSync(
                 }
             }
 
-            override fun onReadOriginProgressDetail(day: Int, date: String?, all: Int, current: Int) {}
+            override fun onReadOriginProgressDetail(day: Int, date: String?, all: Int, current: Int) = alive("temperature")
             override fun onReadOriginProgress(p: Float) = progress("temperature", p)
             override fun onReadOriginComplete() = done(null)
             override fun onReadTimeout(code: Int) = done("watch timeout ($code)")
@@ -658,7 +673,7 @@ class HealthSync(
     private fun readSport(done: (String?) -> Unit) {
         manager.readSportModelOrigin(write, object : ISportModelOriginListener {
             override fun onReadOriginProgress(p: Float) = progress("sport", p)
-            override fun onReadOriginProgressDetail(day: Int, date: String?, all: Int, current: Int) {}
+            override fun onReadOriginProgressDetail(day: Int, date: String?, all: Int, current: Int) = alive("sport")
 
             override fun onHeadChangeListListener(head: SportModelOriginHeadData?) {
                 head ?: return
