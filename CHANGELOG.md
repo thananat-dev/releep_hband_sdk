@@ -1,4 +1,4 @@
-## Unreleased
+## 0.0.5+1
 
 * SpO2 auto detection switch `HBandDeviceSettingKey.spo2AutoDetect` (Android + iOS). It is the
   watch's own SpO2 measurement (night slot); without it SpO2 is only measured on demand and a
