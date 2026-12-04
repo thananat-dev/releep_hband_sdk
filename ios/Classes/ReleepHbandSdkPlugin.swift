@@ -87,7 +87,8 @@ public class ReleepHbandSdkPlugin: NSObject, FlutterPlugin, HBandManagerListener
                 return
             }
             manager.startScan(timeout: TimeInterval(args["timeoutSeconds"] as? Int ?? 10),
-                              watchId: args["watchId"] as? String, watchName: args["watchName"] as? String)
+                              watchId: args["watchId"] as? String, watchName: args["watchName"] as? String,
+                              watchPeripheralId: args["watchPeripheralId"] as? String)
             result(nil)
 
         case "stopScan":

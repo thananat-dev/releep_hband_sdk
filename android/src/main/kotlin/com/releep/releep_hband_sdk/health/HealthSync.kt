@@ -33,6 +33,7 @@ import com.veepoo.protocol.listener.data.IOriginData3Listener
 import com.veepoo.protocol.listener.data.IOriginDataListener
 import com.veepoo.protocol.listener.data.IRRIntervalProgressListener
 import com.veepoo.protocol.listener.data.ISleepDataListener
+import com.veepoo.protocol.listener.data.ISpo2hOriginDataListener
 import com.veepoo.protocol.listener.data.ISportModelOriginListener
 import com.veepoo.protocol.listener.data.ITemptureDataListener
 import com.veepoo.protocol.model.DayState
@@ -120,6 +121,8 @@ class HealthSync(
             setOf(HEART_RATE, BLOOD_PRESSURE, SPO2, RESPIRATORY, HRV, STEP_COUNT, CALORIE, BODY_TEMP, BLOOD_GLUCOSE, HEART_WARNING, STRESS),
             { true }, ::readDaily,
         ),
+        // Protocol 3 / 5 watches send SpO2 with the daily data; older ones need their own read.
+        Step("spo2", 120_000, setOf(SPO2, RESPIRATORY), { sp.isSupportSpo2h && !dailyHasSpo2 }, ::readSpo2),
         Step("sleep", 90_000, setOf(SLEEP), { true }, ::readSleep),
         Step(
             "temperature", 90_000, setOf(BODY_TEMP),
@@ -323,10 +326,12 @@ class HealthSync(
     private val dailyKcal = HashMap<String, Double>()
     private val dailyDistance = HashMap<String, Double>()
 
+    private val dailyHasSpo2: Boolean
+        get() = (safe { sp.originProtocolVersion } ?: 0).let { it == 3 || it == 5 }
+
     private fun readDaily(done: (String?) -> Unit) {
         val setting = ReadOriginSetting(0, 1, false, readDays)
-        val protocol = safe { sp.originProtocolVersion } ?: 0
-        if (protocol == 3 || protocol == 5) {
+        if (dailyHasSpo2) {
             manager.readOriginDataBySetting(write, object : IOriginData3Listener {
                 override fun onOriginFiveMinuteListDataChange(list: MutableList<OriginData3>?) {
                     alive("daily")
@@ -415,6 +420,11 @@ class HealthSync(
         HealthRecords.averageNonZero(data.resRates)?.let {
             bag.putIfAbsent(RESPIRATORY, mutableMapOf("value" to it, "time" to time))
         }
+        // Auto-measured SpO2 kept in the 5-minute slot (a per-minute record at the same time wins).
+        val oxygen = HealthRecords.averageNonZero(safe { data.oxygens }?.filter { it in 50..100 }?.toIntArray())
+        if (oxygen != null) {
+            bag.putIfAbsent(SPO2, mutableMapOf("value" to oxygen, "source" to OFFLINE, "time" to time))
+        }
         val glucose = safe { data.bloodGlucose } ?: 0f
         if (glucose > 0f) {
             val record = mutableMapOf<String, Any?>("value" to round2(glucose.toDouble()), "source" to OFFLINE, "time" to time)
@@ -429,6 +439,19 @@ class HealthSync(
                 "value" to stress, "status" to HealthRecords.stressStatus(stress), "time" to time,
             ))
         }
+    }
+
+    /** SpO2 per minute for watches whose daily data does not carry it (protocol < 3). */
+    private fun readSpo2(done: (String?) -> Unit) {
+        manager.readSpo2hOriginBySetting(write, object : ISpo2hOriginDataListener {
+            override fun onSpo2hOriginListener(data: Spo2hOriginData?) {
+                data?.let { onSpo2(it) }
+            }
+
+            override fun onReadOriginProgress(p: Float) = progress("spo2", p)
+            override fun onReadOriginProgressDetail(day: Int, date: String?, all: Int, current: Int) {}
+            override fun onReadOriginComplete() = done(null)
+        }, ReadOriginSetting(0, 1, false, readDays))
     }
 
     private fun onSpo2(data: Spo2hOriginData) {

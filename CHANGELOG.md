@@ -1,3 +1,21 @@
+## 0.0.7
+
+* SpO2 auto detection switch `HBandDeviceSettingKey.spo2AutoDetect` (Android + iOS). It is the
+  watch's own SpO2 measurement (night slot); without it SpO2 is only measured on demand and a
+  health sync returns no SpO2 records. Android: `readSpo2hAutoDetect` / `settingSpo2hAutoDetect`
+  (keeps the slot on the watch, 22:00–08:00 when none is set). iOS: base function switch 1000
+  (`VPSettingAutomaticOxygenTest`). Part of `HBandDeviceSettingKey.defaults`, so
+  `enableDefaultDeviceSettings` turns it on.
+* Android health sync: SpO2 is now read on watches whose daily data does not carry it (origin
+  protocol < 3, `readSpo2hOriginBySetting`), and the auto-measured SpO2 kept in the 5-minute
+  data (`OriginData3.oxygens`) is returned too.
+* iOS `startScan(watchPeripheralId:)`: finds a watch whose link iOS holds (connected for
+  calls, not advertising) by its CoreBluetooth id when no saved session identifies it, e.g.
+  after `forgetWatch` or logging in on a phone that registered the watch before. Before, only an
+  exact match of its Bluetooth name worked there.
+* iOS: a watch whose link iOS holds is now matched by its peripheral id first and then by its
+  Bluetooth name, also when a saved session has a peripheral id that no longer matches.
+
 ## 0.0.6
 
 * Native emergency report (Android): `setEmergencyReport` stores one or more HTTP requests
