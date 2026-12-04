@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.releep.releep_hband_sdk.core.GuardNotifications
+import com.releep.releep_hband_sdk.core.HBandManager
 import com.releep.releep_hband_sdk.core.WatchSession
 import com.releep.releep_hband_sdk.health.HealthRecords.BATTERY
 import com.releep.releep_hband_sdk.health.HealthRecords.BLOOD_GLUCOSE
@@ -285,6 +287,9 @@ class HealthSync(
         manager.readBattery(write) { data ->
             val percent = if (data.isPercent) data.batteryPercent else data.batteryLevel * 25
             batteryPercent = percent
+            HBandManager.appContext()?.let {
+                GuardNotifications.updateBattery(it, percent, data.powerModel == 1)
+            }
             bag.put(BATTERY, mutableMapOf("value" to percent, "time" to HealthRecords.now()))
             done(null)
         }

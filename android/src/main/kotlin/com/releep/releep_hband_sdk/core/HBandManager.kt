@@ -112,6 +112,8 @@ object HBandManager {
         val extra: JSONObject,
         @Volatile var webhookStatus: String = "not sent",
         @Volatile var acknowledged: Boolean = false,
+        /** Native emergency report ([EmergencyReporter]): off / sending / sent / failed: ... */
+        @Volatile var reportStatus: String = "off",
     ) {
         fun toMap(): Map<String, Any?> = mapOf(
             "id" to id,
@@ -119,6 +121,7 @@ object HBandManager {
             "timestamp" to timestamp,
             "detail" to detail,
             "webhookStatus" to webhookStatus,
+            "reportStatus" to reportStatus,
             "acknowledged" to acknowledged,
             "data" to jsonToMap(extra),
         )
@@ -459,6 +462,9 @@ object HBandManager {
         finishConnect(true, null)
         PhoneFeatures.onSessionReady()
         DeviceSettings.onSessionReady()
+        // Battery for the guard notification, after the first commands / sync started.
+        main.removeCallbacks(batteryPoll)
+        main.postDelayed(batteryPoll, 20_000L)
         if (WatchSession.isGuardEnabled(ctx)) {
             startMonitoring(ctx)
             GuardService.start(ctx)
@@ -503,6 +509,7 @@ object HBandManager {
         }
         // Before the session (and its MAC) is cleared.
         PhoneFeatures.forgetCallBt(context, WatchSession.mac(context))
+        GuardNotifications.clearBattery(context)
         main.removeCallbacksAndMessages(null)
         watchdogStarted = false
         linkConnected = false
@@ -882,6 +889,7 @@ object HBandManager {
                             extra = item.optJSONObject("data") ?: JSONObject(),
                             webhookStatus = item.optString("webhookStatus", "not sent"),
                             acknowledged = item.optBoolean("acknowledged", false),
+                            reportStatus = item.optString("reportStatus", "off"),
                         )
                     )
                 }
@@ -890,6 +898,7 @@ object HBandManager {
                 Log.e(TAG, "Could not restore emergency events: $e")
             }
         }
+        main.post { resumeUnfinishedReports(context) }
     }
 
     private fun persistEmergencyEvents() {
@@ -906,6 +915,7 @@ object HBandManager {
                             .put("detail", event.detail)
                             .put("data", event.extra)
                             .put("webhookStatus", event.webhookStatus)
+                            .put("reportStatus", event.reportStatus)
                             .put("acknowledged", event.acknowledged)
                     )
                 }
@@ -913,6 +923,35 @@ object HBandManager {
         context.getSharedPreferences(EVENT_PREFS, Context.MODE_PRIVATE)
             .edit().putString(EVENT_PREFS_KEY, array.toString()).apply()
     }
+
+    /** Sends an emergency to the app's backend natively (see [EmergencyReporter]). */
+    private fun startReport(context: Context, event: GuardEvent) {
+        if (!isEmergencyType(event.type) || event.extra.optBoolean("simulated")) return
+        if (!EmergencyReporter.isConfigured(context)) {
+            event.reportStatus = "off"
+            return
+        }
+        EmergencyReporter.report(context, event.id, event.type, event.timestamp) { status ->
+            event.reportStatus = status
+            persistEmergencyEvents()
+            listener?.onEvent(event.toMap())
+        }
+    }
+
+    /** Reports the app could not finish because the process died are sent again. */
+    private fun resumeUnfinishedReports(context: Context) {
+        val now = System.currentTimeMillis()
+        val unfinished = synchronized(events) {
+            events.filter {
+                isEmergencyType(it.type) && !it.acknowledged &&
+                    (it.reportStatus == "sending" || it.reportStatus.endsWith("retrying")) &&
+                    now - it.timestamp < REPORT_RESUME_MAX_AGE_MS
+            }
+        }
+        unfinished.forEach { startReport(context, it) }
+    }
+
+    private const val REPORT_RESUME_MAX_AGE_MS = 30 * 60_000L
 
     private fun isEmergencyType(type: String): Boolean =
         type == EVENT_EMERGENCY_ALARM || type == EVENT_SOS_PRESSED || type == EVENT_FALL_DETECTED
@@ -959,6 +998,7 @@ object HBandManager {
                 event.webhookStatus = "webhook off"
             }
         }
+        if (alert && ctx != null) startReport(ctx, event)
         if (alert && ctx != null && WatchSession.isEmergencyNotification(ctx)) {
             GuardNotifications.postEmergency(ctx, event.id, "🆘 Emergency from watch", detail)
         }
@@ -994,6 +1034,28 @@ object HBandManager {
         state = newState
         stateMessage = message
         listener?.onConnectionChanged(connectionState())
+        app?.let { GuardNotifications.refreshService(it) }
+    }
+
+    /** connected / connecting / disconnected / bluetoothOff, for the guard notification. */
+    fun guardStatus(context: Context): String = when {
+        !isBluetoothEnabled() -> "bluetoothOff"
+        state == STATE_READY -> "connected"
+        state == STATE_CONNECTING || state == STATE_VERIFYING || restoreInProgress -> "connecting"
+        else -> "disconnected"
+    }
+
+    private const val BATTERY_POLL_MS = 30 * 60_000L
+
+    /** Keeps the battery in the guard notification current while the app is not syncing. */
+    private val batteryPoll = object : Runnable {
+        override fun run() {
+            main.removeCallbacks(this)
+            val ctx = app ?: return
+            if (!monitoring) return
+            if (state == STATE_READY && sessionSynced && !isBusy()) readBattery(ctx) { }
+            main.postDelayed(this, BATTERY_POLL_MS)
+        }
     }
 
     fun readBattery(context: Context, done: (Map<String, Any?>?) -> Unit) {
@@ -1010,6 +1072,8 @@ object HBandManager {
                 if (answered) return@post
                 answered = true
                 main.removeCallbacks(timeout)
+                val percent = if (data.isPercent) data.batteryPercent else data.batteryLevel * 25
+                app?.let { GuardNotifications.updateBattery(it, percent, data.powerModel == 1) }
                 done(
                     mapOf(
                         "isPercent" to data.isPercent,

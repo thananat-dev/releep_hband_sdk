@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
@@ -219,6 +220,52 @@ abstract final class HBandSdk {
   /// Event id if the app was cold-started from an emergency notification.
   static Future<String?> getLaunchEmergencyEventId() =>
       _method.invokeMethod<String>('getLaunchEmergencyEventId');
+
+  // ---------------------------------------------------------------------------
+  // Guard notification (Android)
+  // ---------------------------------------------------------------------------
+
+  /// Texts of the ongoing "watch guard" notification (Android), in your app's
+  /// language. It shows the watch name, the connection and the watch battery, and
+  /// updates by itself when they change (battery: read after connecting, during a
+  /// sync and every 30 min). Null restores the English defaults. No-op on iOS.
+  static Future<void> setGuardNotification(HBandGuardNotificationTexts? texts) async {
+    await _method.invokeMethod('setGuardNotification', {
+      'texts': texts == null ? null : jsonEncode(texts.toMap()),
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Emergency report (Android)
+  // ---------------------------------------------------------------------------
+
+  /// Sends every emergency (SOS / fall) to your own backend natively, right when the
+  /// guard detects it — also while the Flutter UI is not running (app swiped away),
+  /// when your Dart code cannot run. Android only; on iOS this is a no-op
+  /// ([HBandEmergencyReportInfo.supported] is false).
+  ///
+  /// [requests] run in order, each only after the previous one answered 2xx; failed
+  /// requests are retried with back-off. Strings in the URL, query, headers and body
+  /// may contain placeholders filled in per emergency — see
+  /// [HBandEmergencyReportRequest]. Pass null to switch it off (e.g. on logout).
+  ///
+  /// The outcome is the event's [HBandEvent.reportStatus]; when it is `sent`, do not
+  /// report the event again from Dart. The configuration (tokens included) is kept
+  /// in the app's private storage; set it again whenever a token changes.
+  static Future<HBandEmergencyReportInfo> setEmergencyReport(
+    List<HBandEmergencyReportRequest>? requests,
+  ) async {
+    final config = requests == null || requests.isEmpty
+        ? null
+        : jsonEncode({'requests': requests.map((r) => r.toMap()).toList()});
+    return HBandEmergencyReportInfo.fromMap(
+      await _method.invokeMapMethod('setEmergencyReport', {'config': config}),
+    );
+  }
+
+  /// Whether a report is configured (URLs only; headers and bodies are not returned).
+  static Future<HBandEmergencyReportInfo> getEmergencyReport() async =>
+      HBandEmergencyReportInfo.fromMap(await _method.invokeMapMethod('getEmergencyReport'));
 
   // ---------------------------------------------------------------------------
   // Webhook

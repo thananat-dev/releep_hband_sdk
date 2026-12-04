@@ -1,3 +1,27 @@
+## 0.0.6
+
+* Native emergency report (Android): `setEmergencyReport` stores one or more HTTP requests
+  (URL, method, headers, query, JSON body with `{{placeholders}}`). When the guard detects
+  SOS / a fall they are sent natively, in order, also while the app is swiped away. Retried
+  with back-off (10 s – 2 min); unfinished reports resume after a restart (30 min).
+  `HBandEvent.reportStatus` / `isReported` / `isReporting` let the app skip its own send.
+  `getEmergencyReport` shows the configuration without headers or body. iOS: not supported.
+* Emergency location: a last-known fix under 2 min old is used at once; else GPS and network
+  (Wi-Fi / cell, works indoors) are asked together and the first fix within 5 s wins; else the
+  newest last-known fix of the last 24 h. New placeholders `{{locationSource}}` (gps / network
+  / last) and `{{locationAgeSec}}`.
+* Guard service location type (Android, opt-in): when the app declares
+  `FOREGROUND_SERVICE_LOCATION` and has location permission, the guard service also runs with
+  the `location` type so a swiped-away app can still read the location. Started from the
+  background (Android 14+), it falls back to `connectedDevice` and is upgraded when the app
+  is opened.
+* Guard notification (Android) shows the watch name, connection status and watch battery.
+  `setGuardNotification` sets its texts (translations, `{{watchName}}`, `{{status}}`,
+  `{{battery}}`, `{{percent}}`). The battery is read every 30 min while connected.
+* Android: manual body temperature measurement no longer fails with "Watch is busy" on watches
+  that report `deviceState` 7 while measuring (e.g. VIGOR) — a watch that sends progress or a
+  value is treated as measuring, as on iOS.
+
 ## 0.0.5
 
 * `findWatch` / `stopFindWatch` (Android + iOS).

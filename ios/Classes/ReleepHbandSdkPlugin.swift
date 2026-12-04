@@ -164,6 +164,14 @@ public class ReleepHbandSdkPlugin: NSObject, FlutterPlugin, HBandManagerListener
         case "getWebhookConfig":
             result(WebhookReporter.toMap())
 
+        case "setGuardNotification":
+            result(nil) // Android only (iOS has no ongoing service notification)
+
+        case "setEmergencyReport", "getEmergencyReport":
+            // Android only: an iOS app keeps running Dart while the BLE link keeps it
+            // alive in the background, and is not woken at all once swiped away.
+            result(["supported": false, "configured": false, "requests": []])
+
         case "setWebhookConfig":
             WebhookReporter.configure(url: args["url"] as? String, enabled: args["enabled"] as? Bool)
             result(WebhookReporter.toMap())

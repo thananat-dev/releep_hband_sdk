@@ -50,12 +50,14 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
-        <!-- Keeps the watch connection + SOS/fall detection alive in the background -->
+        <!-- Keeps the watch connection + SOS/fall detection alive in the background.
+             The location type is used only when the app also declares
+             android.permission.FOREGROUND_SERVICE_LOCATION (opt-in, see GuardService). -->
         <service
             android:name="com.releep.releep_hband_sdk.guard.GuardService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
+            android:foregroundServiceType="connectedDevice|location" />
 
         <!-- Restarts the guard after a reboot (only when a watch session is saved) -->
         <receiver
