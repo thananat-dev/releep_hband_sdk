@@ -1,3 +1,21 @@
+## Unreleased
+
+* `getCapturedFrames` / `clearCapturedFrames` (diagnostics, Android + iOS): every notification
+  the watch sends, on every characteristic — including the JieLi (RCSP, AE02) channel, which the
+  SDK log behind `getRawFrames` skips on Android. Each frame is also logged (Logcat tag
+  `HBandFrameTap`, iOS console `[HBandFrameTap]`). iOS captures while the guard is monitoring.
+  The example's "Raw BLE frames" page shows them, JieLi rows highlighted.
+* Call-based SOS (Android) no longer counts calls dialled on the phone itself:
+  * With the optional `PROCESS_OUTGOING_CALLS` permission (asked with the others by
+    `requestPermissions`), a call to a number that is not one of the watch's SOS contacts is
+    ignored. The SOS numbers are read from the watch once per session and on every contact read.
+  * On JieLi watches (VANTA) the plugin turns on the JieLi BLE channel (AE02); the watch's
+    call signal there arrives before the phone reports a watch-dialled call (≥ 300 ms) and
+    around / after a phone-dialled one. This settles calls to the SOS number itself.
+  * Tested on VANTA fw 00.91.01 + Android 16 (Realme): 10/10 calls classified correctly.
+* `debugSubscribeAllChannels` (diagnostics, Android): listens on every extra notify
+  characteristic so `getCapturedFrames` shows all the watch sends.
+
 ## 0.0.4
 
 * Switches stored on the watch (Android + iOS). `getDeviceSettings` / `setDeviceSettings` /

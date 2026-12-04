@@ -29,6 +29,8 @@
 
     <!-- Call-based SOS detection (on by default, HBandSdk.setCallSosDetection) -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <!-- Optional: the dialled number, to ignore calls that are not to an SOS contact -->
+    <uses-permission android:name="android.permission.PROCESS_OUTGOING_CALLS" />
 
     <!-- Background guard -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

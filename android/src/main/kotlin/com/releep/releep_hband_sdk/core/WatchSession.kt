@@ -23,6 +23,7 @@ object WatchSession {
     private const val KEY_EMERGENCY_NOTIFICATION = "emergencyNotification"
     private const val KEY_SOS_DEFAULT_FOR = "sosDefaultAppliedFor"
     private const val KEY_DEVICE_DEFAULTS_FOR = "deviceDefaultsAppliedFor"
+    private const val KEY_SOS_NUMBERS = "sosNumbers"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -72,6 +73,17 @@ object WatchSession {
 
     fun setCallSosDetection(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_CALL_SOS, enabled).apply()
+    }
+
+    /**
+     * Phone numbers of the watch's SOS contacts, cached from the last contact
+     * read (the watch dials only these on SOS). Empty until read once.
+     */
+    fun sosNumbers(context: Context): Set<String> =
+        prefs(context).getStringSet(KEY_SOS_NUMBERS, emptySet()) ?: emptySet()
+
+    fun setSosNumbers(context: Context, numbers: Set<String>) {
+        prefs(context).edit().putStringSet(KEY_SOS_NUMBERS, numbers).apply()
     }
 
     /** Whether the plugin posts its own notification for an emergency (kept across [forget]). */

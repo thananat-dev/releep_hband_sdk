@@ -442,6 +442,24 @@ abstract final class HBandSdk {
     return (incoming: read('incoming'), outgoing: read('outgoing'));
   }
 
+  /// Last [limit] frames the watch sent on every channel, oldest first —
+  /// including the JieLi (RCSP) channel that [getRawFrames] does not show on
+  /// Android. Use it to see what a watch really sends, e.g. when SOS is pressed.
+  /// iOS captures only while the guard is monitoring.
+  static Future<List<HBandCapturedFrame>> getCapturedFrames({int limit = 200}) async {
+    final list = await _method.invokeListMethod<dynamic>('getCapturedFrames', {'limit': limit});
+    return [for (final m in list ?? const []) HBandCapturedFrame.fromMap(m as Map)];
+  }
+
+  static Future<void> clearCapturedFrames() => _method.invokeMethod<void>('clearCapturedFrames');
+
+  /// Diagnostics, Android only: turns on notifications for the characteristics
+  /// the SDK leaves off (JieLi AE02 / AE41 / AE42, Veepoo F002 / F003, FEE7),
+  /// so frames the watch pushes there show up in [getCapturedFrames].
+  /// Returns how many were turned on (0 if not connected; iOS: always 0).
+  static Future<int> debugSubscribeAllChannels() async =>
+      await _method.invokeMethod<int>('debugSubscribeAllChannels') ?? 0;
+
   /// Android only (iOS always returns true).
   static Future<bool> isIgnoringBatteryOptimizations() async =>
       await _method.invokeMethod<bool>('isIgnoringBatteryOptimizations') ?? true;
