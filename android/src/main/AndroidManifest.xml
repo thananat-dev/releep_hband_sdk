@@ -29,6 +29,9 @@
 
     <!-- Call-based SOS detection (on by default, HBandSdk.setCallSosDetection) -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <!-- PROCESS_OUTGOING_CALLS (dialled number, so call-SOS ignores calls to non-SOS numbers)
+         is NOT declared here: it is a Play-restricted call-log permission. An app that wants
+         it declares it in its own manifest; requestPermissions then asks for it too. -->
 
     <!-- Background guard -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

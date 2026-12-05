@@ -305,6 +305,17 @@ public class ReleepHbandSdkPlugin: NSObject, FlutterPlugin, HBandManagerListener
             // iOS has no SDK frame log; frames are inspected live by HBFrameSniffer.
             result(["incoming": [String](), "outgoing": [String]()])
 
+        case "getCapturedFrames":
+            result(manager.recentCapturedFrames(args["limit"] as? Int ?? 200))
+
+        case "clearCapturedFrames":
+            manager.clearCapturedFrames()
+            result(nil)
+
+        case "debugSubscribeAllChannels":
+            // Android only for now.
+            result(0)
+
         case "isIgnoringBatteryOptimizations":
             result(true)
 

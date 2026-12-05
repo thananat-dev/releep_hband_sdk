@@ -109,6 +109,37 @@ object PhoneFeatures {
         main.removeCallbacks(defaultSosCallTimes)
         // Let the first sync / app commands start first.
         main.postDelayed(defaultSosCallTimes, 5_000L)
+        sosRefreshAttempts = 0
+        main.removeCallbacks(sosNumbersRefresh)
+        main.postDelayed(sosNumbersRefresh, SOS_REFRESH_DELAY_MS)
+    }
+
+    // ===================================================================
+    // SOS numbers cache (CallSosDetector tells SOS calls by the dialled number)
+    // ===================================================================
+
+    private const val SOS_REFRESH_DELAY_MS = 12_000L
+    private const val SOS_REFRESH_MAX_ATTEMPTS = 5
+    private var sosRefreshAttempts = 0
+
+    /** Reads the watch's contacts once per session so the SOS numbers cache is fresh. */
+    private val sosNumbersRefresh: Runnable = Runnable {
+        val ctx = HBandManager.appContext() ?: return@Runnable
+        if (!HBandManager.isReady()) return@Runnable
+        if (opRunning || HBandManager.isBusy()) {
+            if (++sosRefreshAttempts < SOS_REFRESH_MAX_ATTEMPTS) main.postDelayed(sosNumbersRefresh, SOS_REFRESH_DELAY_MS)
+            return@Runnable
+        }
+        readContactsRaw(ctx) { list, error ->
+            if (error != null) Log.w(TAG, "SOS numbers refresh failed: $error")
+            else Log.i(TAG, "SOS numbers refreshed (${list?.count { it.isSettingSOS } ?: 0})")
+        }
+    }
+
+    private fun cacheSosNumbers(contacts: List<Contact>) {
+        val ctx = HBandManager.appContext() ?: return
+        val numbers = contacts.filter { it.isSettingSOS }.map { it.phoneNumber }.filter { it.isNotBlank() }.toSet()
+        WatchSession.setSosNumbers(ctx, numbers)
     }
 
     // ===================================================================
@@ -589,6 +620,7 @@ object PhoneFeatures {
             override fun onContactReadSuccess(contactList: List<Contact>) {
                 Log.i(TAG, "contacts on watch: $contactList")
                 lastContacts = contactList
+                cacheSosNumbers(contactList)
                 end(contactList, null)
             }
 

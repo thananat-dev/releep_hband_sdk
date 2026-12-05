@@ -369,6 +369,40 @@ class HBandEmergencyReportInfo {
       );
 }
 
+/// One notification the watch sent, captured on any GATT characteristic.
+class HBandCapturedFrame {
+  const HBandCapturedFrame({
+    required this.time,
+    required this.channel,
+    required this.service,
+    required this.characteristic,
+    required this.hex,
+  });
+
+  final DateTime time;
+
+  /// `JL` — JieLi (RCSP) channel, AE02; `VP` — the SDK's Veepoo channel
+  /// (F0080002); otherwise the characteristic's short id (e.g. `ae42`).
+  final String channel;
+
+  /// Service UUID (empty on iOS).
+  final String service;
+  final String characteristic;
+
+  /// Bytes as upper-case hex separated by commas, e.g. `8F,08,03,...`.
+  final String hex;
+
+  bool get isJieLi => channel == 'JL';
+
+  factory HBandCapturedFrame.fromMap(Map<dynamic, dynamic> map) => HBandCapturedFrame(
+    time: DateTime.fromMillisecondsSinceEpoch((map['timeMillis'] as num?)?.toInt() ?? 0),
+    channel: map['channel'] as String? ?? '',
+    service: map['service'] as String? ?? '',
+    characteristic: map['characteristic'] as String? ?? '',
+    hex: map['hex'] as String? ?? '',
+  );
+}
+
 class HBandWebhookConfig {
   const HBandWebhookConfig({required this.url, required this.enabled});
 

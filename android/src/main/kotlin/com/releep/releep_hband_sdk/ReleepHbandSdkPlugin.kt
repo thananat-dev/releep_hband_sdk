@@ -16,6 +16,7 @@ import androidx.core.content.ContextCompat
 import com.releep.releep_hband_sdk.core.DeviceControl
 import com.releep.releep_hband_sdk.core.DeviceSettings
 import com.releep.releep_hband_sdk.core.EmergencyReporter
+import com.releep.releep_hband_sdk.core.FrameTap
 import com.releep.releep_hband_sdk.core.GuardNotifications
 import com.releep.releep_hband_sdk.core.HBandManager
 import com.releep.releep_hband_sdk.core.PhoneFeatures
@@ -390,6 +391,21 @@ class ReleepHbandSdkPlugin :
             "factoryResetWatch" -> DeviceControl.factoryReset(reply(result))
 
             "getRawFrames" -> result.success(HBandManager.rawFrames(call.argument<Int>("lines") ?: 30))
+            "getCapturedFrames" -> result.success(HBandManager.capturedFrames(call.argument<Int>("limit") ?: 200))
+            "clearCapturedFrames" -> {
+                HBandManager.clearCapturedFrames()
+                result.success(null)
+            }
+            "debugSubscribeAllChannels" -> {
+                val mac = WatchSession.mac(context)
+                if (mac.isEmpty() || !HBandManager.isReady()) {
+                    result.success(0)
+                } else {
+                    FrameTap.subscribeAllChannels(context, mac) { count ->
+                        Handler(Looper.getMainLooper()).post { result.success(count) }
+                    }
+                }
+            }
 
             "isIgnoringBatteryOptimizations" -> result.success(isIgnoringBatteryOptimizations())
             "requestIgnoreBatteryOptimizations" -> {
@@ -434,6 +450,14 @@ class ReleepHbandSdkPlugin :
             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         }
 
+    private fun declaredByApp(permission: String): Boolean = try {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+            .requestedPermissions?.contains(permission) == true
+    } catch (_: Exception) {
+        false
+    }
+
     private fun granted(permission: String) =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
@@ -462,6 +486,16 @@ class ReleepHbandSdkPlugin :
         }
         if (WatchSession.isCallSosDetection(context) && !granted(Manifest.permission.READ_PHONE_STATE)) {
             missing += Manifest.permission.READ_PHONE_STATE
+        }
+        // Optional: asked together with the required ones, never on its own, so a
+        // denial does not keep the app asking. Lets call-SOS ignore non-SOS numbers.
+        // Only when the app declares it (the plugin does not: Play-restricted).
+        if (missing.isNotEmpty() && WatchSession.isCallSosDetection(context) &&
+            declaredByApp(Manifest.permission.PROCESS_OUTGOING_CALLS) &&
+            !granted(Manifest.permission.PROCESS_OUTGOING_CALLS)
+        ) {
+            @Suppress("DEPRECATION")
+            missing += Manifest.permission.PROCESS_OUTGOING_CALLS
         }
         if (missing.isEmpty()) {
             result.success(permissionStatus())

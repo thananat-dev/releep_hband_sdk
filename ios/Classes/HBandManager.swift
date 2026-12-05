@@ -91,6 +91,9 @@ final class HBandManager {
     private(set) var monitoring = false
     private var watchdog: Timer?
     private var lastEmergencyAt: Date = .distantPast
+    /// Every frame the watch sent (all characteristics, JieLi AE02 included), oldest first.
+    private var capturedFrames: [[String: Any]] = []
+    private static let maxCapturedFrames = 500
     private var events: [GuardEvent] = []
 
     private init() {}
@@ -493,8 +496,11 @@ final class HBandManager {
         let firstStart = !monitoring
         monitoring = true
 
-        _ = HBFrameSniffer.install { [weak self] frame in
-            DispatchQueue.main.async { self?.onFrame(frame) }
+        _ = HBFrameSniffer.install { [weak self] frame, characteristic in
+            DispatchQueue.main.async {
+                self?.captureFrame(frame, characteristic: characteristic)
+                self?.onFrame(frame)
+            }
         }
         let peripheral = ble.peripheralManage
         peripheral?.receiveDeviceSOSCommand = { [weak self] in
@@ -635,6 +641,35 @@ final class HBandManager {
     }
 
     // MARK: - SOS / fall detection
+
+    /// JieLi RCSP notify characteristic (same UUID as the Android SDK's JLConstants).
+    private static let jlNotifyCharacteristic = "AE02"
+
+    private func captureFrame(_ frame: Data, characteristic: String) {
+        let upper = characteristic.uppercased()
+        let channel = (upper == HBandManager.jlNotifyCharacteristic || upper.hasPrefix("0000AE02-")) ? "JL" : "VP"
+        let hex = frame.map { String(format: "%02X", $0) }.joined(separator: ",")
+        capturedFrames.append([
+            "timeMillis": Int(Date().timeIntervalSince1970 * 1000),
+            "channel": channel,
+            "service": "",
+            "characteristic": characteristic,
+            "hex": hex,
+        ])
+        if capturedFrames.count > HBandManager.maxCapturedFrames {
+            capturedFrames.removeFirst(capturedFrames.count - HBandManager.maxCapturedFrames)
+        }
+        NSLog("[HBandFrameTap] [%@] %@ %@", channel, characteristic, hex)
+    }
+
+    /// Last [limit] captured frames, oldest first (captured while the guard monitors).
+    func recentCapturedFrames(_ limit: Int) -> [[String: Any]] {
+        Array(capturedFrames.suffix(max(0, limit)))
+    }
+
+    func clearCapturedFrames() {
+        capturedFrames.removeAll()
+    }
 
     private func onFrame(_ frame: Data) {
         let bytes = [UInt8](frame)
