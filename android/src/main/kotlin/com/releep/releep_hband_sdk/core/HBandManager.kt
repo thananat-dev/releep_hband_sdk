@@ -132,7 +132,32 @@ object HBandManager {
     private var framePoll: ScheduledFuture<*>? = null
 
     private var app: Context? = null
-    var listener: Listener? = null
+
+    /**
+     * Every attached Flutter engine gets the callbacks: the app's and a
+     * background one (e.g. a WorkManager isolate syncing health data). A single
+     * listener let the background engine take them over, and the app lost
+     * connection / SOS events until it restarted.
+     */
+    private val listeners = java.util.concurrent.CopyOnWriteArrayList<Listener>()
+
+    fun addListener(l: Listener) {
+        listeners.addIfAbsent(l)
+    }
+
+    fun removeListener(l: Listener) {
+        listeners.remove(l)
+    }
+
+    private val broadcaster = object : Listener {
+        override fun onScanResult(device: Map<String, Any?>) = listeners.forEach { it.onScanResult(device) }
+        override fun onScanFinished() = listeners.forEach { it.onScanFinished() }
+        override fun onConnectionChanged(state: Map<String, Any?>) =
+            listeners.forEach { it.onConnectionChanged(state) }
+        override fun onEvent(event: Map<String, Any?>) = listeners.forEach { it.onEvent(event) }
+    }
+
+    private val listener: Listener? get() = if (listeners.isEmpty()) null else broadcaster
 
     private val events = ArrayDeque<GuardEvent>()
     private var persistedEventsLoaded = false

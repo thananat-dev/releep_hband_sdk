@@ -1,3 +1,11 @@
+## 0.0.10
+
+* Several Flutter engines at once (Android + iOS): every attached engine gets the connection,
+  scan, guard-event and call-Bluetooth callbacks. Before, the last engine to attach took them
+  over — a background isolate (e.g. WorkManager / BGAppRefresh syncing health data) left the
+  app without connection and SOS events once it finished.
+* iOS podspec version follows the package version (it still said 0.0.8).
+
 ## 0.0.9
 
 * iOS: `HBandSession.peripheralId` — the watch's CoreBluetooth id on this phone. Save it to find

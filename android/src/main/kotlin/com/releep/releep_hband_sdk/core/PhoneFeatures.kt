@@ -44,8 +44,19 @@ object PhoneFeatures {
 
     private val main = Handler(Looper.getMainLooper())
 
-    /** Receives every call-Bluetooth state change (see [btStateMap]). */
-    var btListener: ((Map<String, Any?>) -> Unit)? = null
+    /** Receive every call-Bluetooth state change (see [btStateMap]) — one per Flutter engine. */
+    private val btListeners = java.util.concurrent.CopyOnWriteArrayList<(Map<String, Any?>) -> Unit>()
+
+    fun addBtListener(l: (Map<String, Any?>) -> Unit) {
+        btListeners.addIfAbsent(l)
+    }
+
+    fun removeBtListener(l: (Map<String, Any?>) -> Unit) {
+        btListeners.remove(l)
+    }
+
+    private val btListener: ((Map<String, Any?>) -> Unit)?
+        get() = if (btListeners.isEmpty()) null else { state -> btListeners.forEach { it(state) } }
 
     private var btSupported: Boolean? = null
     private var lastBtInfo: BTInfo? = null

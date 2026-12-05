@@ -35,8 +35,8 @@ public class ReleepHbandSdkPlugin: NSObject, FlutterPlugin, HBandManagerListener
             .setStreamHandler(SinkHandler { instance.progressSink = $0 })
         FlutterEventChannel(name: "releep_hband_sdk/callBluetooth", binaryMessenger: messenger)
             .setStreamHandler(SinkHandler { instance.callBtSink = $0 })
-        instance.manager.listener = instance
-        PhoneFeatures.shared.btListener = { [weak instance] state in
+        instance.manager.addListener(instance)
+        PhoneFeatures.shared.setBtListener(for: instance) { [weak instance] state in
             instance?.callBtSink?(state.compactMapValues { $0 })
         }
 
@@ -44,6 +44,13 @@ public class ReleepHbandSdkPlugin: NSObject, FlutterPlugin, HBandManagerListener
         // owns the notification delegate.
         let center = UNUserNotificationCenter.current()
         if center.delegate == nil { center.delegate = instance }
+    }
+
+    /// The engine is going away (e.g. a background isolate finished): stop
+    /// sending it callbacks. The app's engine keeps its own.
+    public func detachFromEngine(for registrar: FlutterPluginRegistrar) {
+        manager.removeListener(self)
+        PhoneFeatures.shared.setBtListener(for: self, nil)
     }
 
     // MARK: - HBandManagerListener

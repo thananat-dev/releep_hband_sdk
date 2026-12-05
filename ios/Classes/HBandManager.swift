@@ -13,6 +13,20 @@ protocol HBandManagerListener: AnyObject {
     func onEvent(_ event: [String: Any])
 }
 
+private final class WeakListener {
+    weak var value: HBandManagerListener?
+    init(_ value: HBandManagerListener) { self.value = value }
+}
+
+private final class ListenerBroadcast: HBandManagerListener {
+    unowned let manager: HBandManager
+    init(manager: HBandManager) { self.manager = manager }
+    func onScanResult(_ device: [String: Any]) { manager.liveListeners.forEach { $0.onScanResult(device) } }
+    func onScanFinished() { manager.liveListeners.forEach { $0.onScanFinished() } }
+    func onConnectionChanged(_ state: [String: Any]) { manager.liveListeners.forEach { $0.onConnectionChanged(state) } }
+    func onEvent(_ event: [String: Any]) { manager.liveListeners.forEach { $0.onEvent(event) } }
+}
+
 /// Native core of the plugin on iOS — same behaviour and channel contract as
 /// the Android HBandManager:
 ///
@@ -59,7 +73,25 @@ final class HBandManager {
     private static let maxEvents = 100
     private static let persistedEventsKey = "releep_hband_guard_events.emergencies"
 
-    weak var listener: HBandManagerListener?
+    /// Every attached Flutter engine gets the callbacks: the app's and a
+    /// background one (e.g. a BGAppRefresh isolate syncing health data). A
+    /// single listener let the background engine take them over, and the app
+    /// lost connection / SOS events once that engine went away.
+    private var listenerRefs: [WeakListener] = []
+    private lazy var broadcaster = ListenerBroadcast(manager: self)
+
+    func addListener(_ l: HBandManagerListener) {
+        listenerRefs.removeAll { $0.value == nil || $0.value === l }
+        listenerRefs.append(WeakListener(l))
+    }
+
+    func removeListener(_ l: HBandManagerListener) {
+        listenerRefs.removeAll { $0.value == nil || $0.value === l }
+    }
+
+    fileprivate var liveListeners: [HBandManagerListener] { listenerRefs.compactMap { $0.value } }
+
+    var listener: HBandManagerListener? { liveListeners.isEmpty ? nil : broadcaster }
 
     var ble: VPBleCentralManage { VPBleCentralManage.sharedBleManager() }
     private var sdkReady = false

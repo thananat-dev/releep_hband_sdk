@@ -13,8 +13,17 @@ final class PhoneFeatures {
 
     private static let opTimeout: TimeInterval = 15
 
-    /// Receives every call-Bluetooth state change.
-    var btListener: (([String: Any?]) -> Void)?
+    /// Receive every call-Bluetooth state change — one per Flutter engine (plugin instance).
+    private var btListeners: [ObjectIdentifier: ([String: Any?]) -> Void] = [:]
+
+    func setBtListener(for owner: AnyObject, _ listener: (([String: Any?]) -> Void)?) {
+        btListeners[ObjectIdentifier(owner)] = listener
+    }
+
+    var btListener: (([String: Any?]) -> Void)? {
+        let all = Array(btListeners.values)
+        return all.isEmpty ? nil : { state in all.forEach { $0(state) } }
+    }
 
     private var btStatus: VPDeviceBTState?
     private var btOpen: Bool?

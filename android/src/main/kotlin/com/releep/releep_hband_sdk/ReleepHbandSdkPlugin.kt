@@ -81,6 +81,8 @@ class ReleepHbandSdkPlugin :
     // FlutterPlugin
     // ------------------------------------------------------------------
 
+    private val btCallback: (Map<String, Any?>) -> Unit = { state -> emit { callBtSink?.success(state) } }
+
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
         methodChannel = MethodChannel(binding.binaryMessenger, "$CHANNEL/method")
@@ -96,8 +98,8 @@ class ReleepHbandSdkPlugin :
         callBtChannel = EventChannel(binding.binaryMessenger, "$CHANNEL/callBluetooth")
         callBtChannel.setStreamHandler(sinkHandler { callBtSink = it })
         HBandManager.init(context)
-        HBandManager.listener = this
-        PhoneFeatures.btListener = { state -> emit { callBtSink?.success(state) } }
+        HBandManager.addListener(this)
+        PhoneFeatures.addBtListener(btCallback)
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -107,8 +109,8 @@ class ReleepHbandSdkPlugin :
         eventsChannel.setStreamHandler(null)
         progressChannel.setStreamHandler(null)
         callBtChannel.setStreamHandler(null)
-        if (HBandManager.listener === this) HBandManager.listener = null
-        PhoneFeatures.btListener = null
+        HBandManager.removeListener(this)
+        PhoneFeatures.removeBtListener(btCallback)
         // The guard keeps running natively (service) — only the bridge goes away.
     }
 
