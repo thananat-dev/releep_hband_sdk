@@ -29,8 +29,9 @@
 
     <!-- Call-based SOS detection (on by default, HBandSdk.setCallSosDetection) -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
-    <!-- Optional: the dialled number, to ignore calls that are not to an SOS contact -->
-    <uses-permission android:name="android.permission.PROCESS_OUTGOING_CALLS" />
+    <!-- PROCESS_OUTGOING_CALLS (dialled number, so call-SOS ignores calls to non-SOS numbers)
+         is NOT declared here: it is a Play-restricted call-log permission. An app that wants
+         it declares it in its own manifest; requestPermissions then asks for it too. -->
 
     <!-- Background guard -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -52,12 +53,14 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
-        <!-- Keeps the watch connection + SOS/fall detection alive in the background -->
+        <!-- Keeps the watch connection + SOS/fall detection alive in the background.
+             The location type is used only when the app also declares
+             android.permission.FOREGROUND_SERVICE_LOCATION (opt-in, see GuardService). -->
         <service
             android:name="com.releep.releep_hband_sdk.guard.GuardService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
+            android:foregroundServiceType="connectedDevice|location" />
 
         <!-- Restarts the guard after a reboot (only when a watch session is saved) -->
         <receiver

@@ -87,7 +87,8 @@ public class ReleepHbandSdkPlugin: NSObject, FlutterPlugin, HBandManagerListener
                 return
             }
             manager.startScan(timeout: TimeInterval(args["timeoutSeconds"] as? Int ?? 10),
-                              watchId: args["watchId"] as? String, watchName: args["watchName"] as? String)
+                              watchId: args["watchId"] as? String, watchName: args["watchName"] as? String,
+                              watchPeripheralId: args["watchPeripheralId"] as? String)
             result(nil)
 
         case "stopScan":
@@ -163,6 +164,14 @@ public class ReleepHbandSdkPlugin: NSObject, FlutterPlugin, HBandManagerListener
 
         case "getWebhookConfig":
             result(WebhookReporter.toMap())
+
+        case "setGuardNotification":
+            result(nil) // Android only (iOS has no ongoing service notification)
+
+        case "setEmergencyReport", "getEmergencyReport":
+            // Android only: an iOS app keeps running Dart while the BLE link keeps it
+            // alive in the background, and is not woken at all once swiped away.
+            result(["supported": false, "configured": false, "requests": []])
 
         case "setWebhookConfig":
             WebhookReporter.configure(url: args["url"] as? String, enabled: args["enabled"] as? Bool)
@@ -276,6 +285,22 @@ public class ReleepHbandSdkPlugin: NSObject, FlutterPlugin, HBandManagerListener
                                        startMinute: args["startMinute"] as? Int, endMinute: args["endMinute"] as? Int,
                                        interval: args["interval"] as? Int, reply(result))
 
+        // MARK: one-shot commands
+        case "findWatch":
+            control.findWatch(reply(result))
+
+        case "stopFindWatch":
+            control.stopFindWatch(reply(result))
+
+        case "restartWatch":
+            control.restart(reply(result))
+
+        case "powerOffWatch":
+            control.powerOff(reply(result))
+
+        case "factoryResetWatch":
+            control.factoryReset(reply(result))
+
         case "getRawFrames":
             // iOS has no SDK frame log; frames are inspected live by HBFrameSniffer.
             result(["incoming": [String](), "outgoing": [String]()])
@@ -304,6 +329,7 @@ public class ReleepHbandSdkPlugin: NSObject, FlutterPlugin, HBandManagerListener
 
     private var phone: PhoneFeatures { PhoneFeatures.shared }
     private var settings: DeviceSettings { DeviceSettings.shared }
+    private var control: DeviceControl { DeviceControl.shared }
 
     private func reply<T>(_ result: @escaping FlutterResult) -> (T?, String?) -> Void {
         return { [weak self] value, error in

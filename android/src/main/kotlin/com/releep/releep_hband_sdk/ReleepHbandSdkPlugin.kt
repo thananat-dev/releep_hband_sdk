@@ -13,13 +13,16 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.releep.releep_hband_sdk.core.DeviceControl
 import com.releep.releep_hband_sdk.core.DeviceSettings
+import com.releep.releep_hband_sdk.core.EmergencyReporter
 import com.releep.releep_hband_sdk.core.FrameTap
 import com.releep.releep_hband_sdk.core.GuardNotifications
 import com.releep.releep_hband_sdk.core.HBandManager
 import com.releep.releep_hband_sdk.core.PhoneFeatures
 import com.releep.releep_hband_sdk.core.WatchSession
 import com.releep.releep_hband_sdk.core.WebhookReporter
+import com.releep.releep_hband_sdk.guard.GuardService
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -250,6 +253,23 @@ class ReleepHbandSdkPlugin :
             }
 
             "getWebhookConfig" -> result.success(WebhookReporter.toMap(context))
+            "setEmergencyReport" -> {
+                try {
+                    EmergencyReporter.configure(context, call.argument<String>("config"))
+                    result.success(EmergencyReporter.summary(context))
+                } catch (e: Exception) {
+                    result.error("BAD_CONFIG", e.message, null)
+                }
+            }
+            "getEmergencyReport" -> result.success(EmergencyReporter.summary(context))
+            "setGuardNotification" -> {
+                try {
+                    GuardNotifications.configureService(context, call.argument<String>("texts"))
+                    result.success(null)
+                } catch (e: Exception) {
+                    result.error("BAD_CONFIG", e.message, null)
+                }
+            }
             "setWebhookConfig" -> {
                 WebhookReporter.configure(
                     context, call.argument<String>("url"), call.argument<Boolean>("enabled")
@@ -363,6 +383,13 @@ class ReleepHbandSdkPlugin :
                 )
             }
 
+            // ---- one-shot commands ----
+            "findWatch" -> DeviceControl.findWatch(context, reply(result))
+            "stopFindWatch" -> DeviceControl.stopFindWatch(reply(result))
+            "restartWatch" -> DeviceControl.restart(reply(result))
+            "powerOffWatch" -> DeviceControl.powerOff(reply(result))
+            "factoryResetWatch" -> DeviceControl.factoryReset(reply(result))
+
             "getRawFrames" -> result.success(HBandManager.rawFrames(call.argument<Int>("lines") ?: 30))
             "getCapturedFrames" -> result.success(HBandManager.capturedFrames(call.argument<Int>("limit") ?: 200))
             "clearCapturedFrames" -> {
@@ -423,6 +450,14 @@ class ReleepHbandSdkPlugin :
             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         }
 
+    private fun declaredByApp(permission: String): Boolean = try {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+            .requestedPermissions?.contains(permission) == true
+    } catch (_: Exception) {
+        false
+    }
+
     private fun granted(permission: String) =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
@@ -454,7 +489,9 @@ class ReleepHbandSdkPlugin :
         }
         // Optional: asked together with the required ones, never on its own, so a
         // denial does not keep the app asking. Lets call-SOS ignore non-SOS numbers.
+        // Only when the app declares it (the plugin does not: Play-restricted).
         if (missing.isNotEmpty() && WatchSession.isCallSosDetection(context) &&
+            declaredByApp(Manifest.permission.PROCESS_OUTGOING_CALLS) &&
             !granted(Manifest.permission.PROCESS_OUTGOING_CALLS)
         ) {
             @Suppress("DEPRECATION")
@@ -514,6 +551,8 @@ class ReleepHbandSdkPlugin :
         binding.addRequestPermissionsResultListener(this)
         binding.addOnNewIntentListener(this)
         readEmergencyExtra(binding.activity.intent)
+        // The app is visible: the guard may now take the location type.
+        GuardService.refreshType(binding.activity)
     }
 
     override fun onDetachedFromActivityForConfigChanges() = onDetachedFromActivity()

@@ -1,6 +1,9 @@
 package com.releep.releep_hband_sdk.core
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothDevice
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -36,6 +39,8 @@ object PhoneFeatures {
     private const val OP_TIMEOUT_MS = 15_000L
     private const val AUTO_PAIR_INTERVAL_MS = 30_000L
     private const val AUTO_PAIR_MAX_ATTEMPTS = 3
+    private const val CONNECTING_STALE_MS = 45_000L
+    private const val AUTO_PAIR_SETTLE_MS = 8_000L
 
     private val main = Handler(Looper.getMainLooper())
 
@@ -51,6 +56,8 @@ object PhoneFeatures {
     fun isOpRunning(): Boolean = opRunning
     private var autoPairAttempts = 0
     private var lastAutoPairAt = 0L
+    private var connectingSince = 0L
+    private var sessionReadyAt = 0L
     private var autoPairPaused = false // user disconnected BT on purpose → wait for the next session
     private val autoPairRetry = Runnable { maybeAutoPair() }
 
@@ -75,6 +82,17 @@ object PhoneFeatures {
     }
 
     /**
+     * The BLE link to the watch dropped (or phone Bluetooth went off). The last call
+     * Bluetooth report and link state describe the old link: drop them, so auto-pair waits
+     * for the watch's fresh report instead of "repairing" a link that comes back by itself.
+     */
+    fun onLinkLost() {
+        lastBtInfo = null
+        btLink = null
+        main.removeCallbacks(autoPairRetry)
+    }
+
+    /**
      * Called by [HBandManager] once the BLE session is ready (MAC saved, password checked).
      * The watch's first BT report arrives during the password sync, i.e. before this point,
      * so the auto-pair decision is (re)evaluated here as well as on every report.
@@ -83,7 +101,10 @@ object PhoneFeatures {
         autoPairAttempts = 0
         autoPairPaused = false
         main.removeCallbacks(autoPairRetry)
-        maybeAutoPair()
+        // A bonded watch reconnects call Bluetooth by itself within a few seconds of the
+        // BLE session: give it that time before pairing (and restarting its call Bluetooth).
+        sessionReadyAt = SystemClock.elapsedRealtime()
+        main.postDelayed(autoPairRetry, AUTO_PAIR_SETTLE_MS)
         defaultAttempts = 0
         main.removeCallbacks(defaultSosCallTimes)
         // Let the first sync / app commands start first.
@@ -183,7 +204,26 @@ object PhoneFeatures {
             Log.i(TAG, "Auto-pair skipped: call Bluetooth is switched off on the watch")
             return
         }
-        if (btLink == "connecting" || autoPairAttempts >= AUTO_PAIR_MAX_ATTEMPTS) return
+        if (restartingBt) return
+        val settling = sessionReadyAt + AUTO_PAIR_SETTLE_MS - SystemClock.elapsedRealtime()
+        if (settling > 0) {
+            main.removeCallbacks(autoPairRetry)
+            main.postDelayed(autoPairRetry, settling)
+            return
+        }
+        if (btLink == "connecting") {
+            // A connect whose BLE session dropped never reports back; left as "connecting"
+            // it would block every later auto-pair. Give a live one time to finish.
+            val left = connectingSince + CONNECTING_STALE_MS - SystemClock.elapsedRealtime()
+            if (left > 0) {
+                main.removeCallbacks(autoPairRetry)
+                main.postDelayed(autoPairRetry, left)
+                return
+            }
+            Log.i(TAG, "Auto-pair: previous connect never reported back — treating it as failed")
+            btLink = "timeout"
+        }
+        if (autoPairAttempts >= AUTO_PAIR_MAX_ATTEMPTS) return
         if (!hasConnectPermission(ctx)) {
             Log.w(TAG, "Auto-pair skipped: BLUETOOTH_CONNECT not granted")
             return
@@ -238,8 +278,113 @@ object PhoneFeatures {
         if (btSupported == false) return "UNSUPPORTED"
         autoPairPaused = false
         val mac = WatchSession.mac(context).takeIf { it.isNotEmpty() } ?: return "NOT_READY"
+        // A restart of the watch's call Bluetooth is running: it connects when done.
+        if (restartingBt) return null
+        val failedBefore = btLink == "timeout" || btLink == "disconnected" || autoPairAttempts >= 2
+        if (failedBefore) {
+            // A bond without the call/audio profiles (e.g. made over BLE only) makes Android
+            // refuse every connect ("Remote does not have A2DP Sink UUID"): pair from scratch.
+            if (dropStaleBond(context, mac)) {
+                // Removing the bond also drops the BLE link (same address). Pairing starts
+                // again, without the stale bond, once the session is ready.
+                btLink = null
+                return null
+            }
+            // Paging the watch got no answer (PAGE_TIMEOUT): its call Bluetooth is not
+            // accepting connections, e.g. still tied to a phone it was paired with before
+            // ("has pair info"). Switching it off and on again makes it connectable.
+            restartWatchBt {
+                Log.i(TAG, "call Bluetooth: connecting $mac after restart")
+                VPOperateManager.getInstance().connectBT(mac, BluetoothDevice.TRANSPORT_BREDR, btConnectionListener)
+            }
+            setLink("connecting")
+            return null
+        }
+        Log.i(TAG, "call Bluetooth: connecting $mac")
         VPOperateManager.getInstance().connectBT(mac, btConnectionListener)
         return null
+    }
+
+    private var restartingBt = false
+
+    private val AUDIO_UUIDS = setOf(
+        "0000110b-0000-1000-8000-00805f9b34fb", // A2DP sink
+        "0000111e-0000-1000-8000-00805f9b34fb", // Handsfree
+        "00001108-0000-1000-8000-00805f9b34fb", // Headset
+    )
+
+    /** Removes the phone's bond with [mac] when it lists none of the call/audio profiles. */
+    @SuppressLint("MissingPermission")
+    private fun dropStaleBond(context: Context, mac: String): Boolean {
+        if (!hasConnectPermission(context)) return false
+        return try {
+            val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return false
+            val device = adapter.getRemoteDevice(mac.uppercase())
+            if (device.bondState != BluetoothDevice.BOND_BONDED) return false
+            val uuids = device.uuids?.map { it.uuid.toString().lowercase() }.orEmpty()
+            if (uuids.any { it in AUDIO_UUIDS }) return false
+            val removed = device.javaClass.getMethod("removeBond").invoke(device) as? Boolean == true
+            HBandManager.note("Removed a stale call Bluetooth bond (no call profiles) before pairing again")
+            Log.i(TAG, "call Bluetooth: stale bond with $mac (uuids=$uuids) removed: $removed")
+            removed
+        } catch (e: Throwable) {
+            Log.w(TAG, "call Bluetooth: stale bond check failed: $e")
+            false
+        }
+    }
+
+    /** Turns the watch's call Bluetooth off, then on again (and auto-reconnect on), then calls [then]. */
+    private fun restartWatchBt(then: () -> Unit) {
+        restartingBt = true
+        HBandManager.note("Restarting the watch's call Bluetooth before pairing")
+        val manager = VPOperateManager.getInstance()
+        val ignore = IBleWriteResponse { code -> Log.d(TAG, "BT switch write: $code") }
+        try {
+            manager.setBTSwitchStatus(false, ignore)
+        } catch (e: Throwable) {
+            Log.w(TAG, "BT switch off failed: $e")
+        }
+        main.postDelayed({
+            try {
+                manager.setBTSwitchStatus(true, ignore)
+            } catch (e: Throwable) {
+                Log.w(TAG, "BT switch on failed: $e")
+            }
+            main.postDelayed({
+                restartingBt = false
+                then()
+            }, BT_RESTART_ON_MS)
+        }, BT_RESTART_OFF_MS)
+    }
+
+    private const val BT_RESTART_OFF_MS = 2_000L
+    private const val BT_RESTART_ON_MS = 3_000L
+
+    /**
+     * The watch is being removed from this phone: drop its call Bluetooth and delete the
+     * phone's Classic bond, so the watch can be paired with another phone afterwards.
+     */
+    @SuppressLint("MissingPermission")
+    fun forgetCallBt(context: Context, mac: String) {
+        if (mac.isEmpty()) return
+        autoPairPaused = true
+        main.removeCallbacks(autoPairRetry)
+        try {
+            VPOperateManager.getInstance().disconnectBT(mac, btConnectionListener)
+        } catch (e: Throwable) {
+            Log.w(TAG, "forget: disconnect call Bluetooth failed: $e")
+        }
+        if (!hasConnectPermission(context)) return
+        try {
+            val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return
+            val device = adapter.getRemoteDevice(mac.uppercase())
+            if (device.bondState == BluetoothDevice.BOND_NONE) return
+            // Hidden API, the only way for an app to unpair a device.
+            val removed = device.javaClass.getMethod("removeBond").invoke(device) as? Boolean
+            Log.i(TAG, "forget: removed call Bluetooth bond with $mac: $removed")
+        } catch (e: Throwable) {
+            Log.w(TAG, "forget: remove bond failed: $e")
+        }
     }
 
     fun disconnectBt(context: Context): String? {
@@ -274,6 +419,7 @@ object PhoneFeatures {
     private fun onBtInfo(info: BTInfo) {
         main.post {
             val previous = lastBtInfo?.status
+            Log.i(TAG, "call Bluetooth info: $info")
             btSupported = true
             lastBtInfo = info
             if (info.status == BTInfo.BTStatus.CONNECTED) btLink = "connected"
@@ -301,6 +447,7 @@ object PhoneFeatures {
 
     private fun setLink(link: String) {
         main.post {
+            if (link == "connecting" && btLink != "connecting") connectingSince = SystemClock.elapsedRealtime()
             btLink = link
             publishBt()
             when (link) {
@@ -376,6 +523,8 @@ object PhoneFeatures {
             return done(null, "UNSUPPORTED")
         }
         withContact(context, id, done) { contact, listener, response ->
+            Log.i(TAG, "set SOS $enabled for $contact")
+            contact.isSettingSOS = enabled
             VPOperateManager.getInstance().setContactSOSState(enabled, contact, listener, response)
         }
     }
@@ -393,6 +542,9 @@ object PhoneFeatures {
             runOp(done) { listener, response -> op(contact, listener, response) }
         }
     }
+
+    /** Last list the watch sent (answer to a "same CRC" read). */
+    private var lastContacts: List<Contact>? = null
 
     private fun readContactsRaw(context: Context, done: (List<Contact>?, String?) -> Unit) {
         val error = precheck(context)
@@ -460,12 +612,20 @@ object PhoneFeatures {
                 }
             }
 
-            override fun onContactOptFailed(opt: EContactOpt) = end(null, "FAILED")
+            override fun onContactOptFailed(opt: EContactOpt) {
+                Log.w(TAG, "contact $opt failed")
+                end(null, "FAILED")
+            }
+
             override fun onContactReadSuccess(contactList: List<Contact>) {
+                Log.i(TAG, "contacts on watch: $contactList")
+                lastContacts = contactList
                 cacheSosNumbers(contactList)
                 end(contactList, null)
             }
-            override fun onContactReadASSameCRC() = end(emptyList(), null)
+
+            // Nothing changed since the last read: hand back that list, not an empty one.
+            override fun onContactReadASSameCRC() = end(lastContacts ?: emptyList(), null)
             override fun onContactReadFailed() = end(null, "FAILED")
         }
         try {

@@ -180,6 +180,7 @@ class HBandEvent {
     required this.timestamp,
     required this.detail,
     this.webhookStatus,
+    this.reportStatus,
     this.acknowledged = true,
     this.data = const {},
   });
@@ -189,6 +190,17 @@ class HBandEvent {
   final DateTime timestamp;
   final String detail;
   final String? webhookStatus;
+
+  /// Native emergency report ([HBandSdk.setEmergencyReport], Android): `off`,
+  /// `sending`, `sent`, or `failed: <reason>` (`... — retrying` while it retries).
+  final String? reportStatus;
+
+  /// The native emergency report delivered this event.
+  bool get isReported => reportStatus == 'sent';
+
+  /// The native emergency report is still working on this event.
+  bool get isReporting =>
+      reportStatus == 'sending' || (reportStatus?.endsWith('retrying') ?? false);
 
   /// False for emergencies the user has not dismissed yet.
   final bool acknowledged;
@@ -213,9 +225,148 @@ class HBandEvent {
     timestamp: DateTime.fromMillisecondsSinceEpoch((map['timestamp'] as num?)?.toInt() ?? 0),
     detail: map['detail'] as String? ?? '',
     webhookStatus: map['webhookStatus'] as String?,
+    reportStatus: map['reportStatus'] as String?,
     acknowledged: map['acknowledged'] as bool? ?? true,
     data: _deepCast(map['data']),
   );
+}
+
+/// Texts of the guard notification ([HBandSdk.setGuardNotification]).
+///
+/// Placeholders: `{{watchName}}`, `{{status}}` (one of the status texts),
+/// `{{battery}}` ([battery] or [charging], empty while the battery is unknown or
+/// older than 6 h) and, in [battery] / [charging], `{{percent}}`. Empty parts
+/// joined with ` · ` are dropped. Null fields keep the default.
+class HBandGuardNotificationTexts {
+  const HBandGuardNotificationTexts({
+    this.title,
+    this.text,
+    this.battery,
+    this.charging,
+    this.connected,
+    this.connecting,
+    this.disconnected,
+    this.bluetoothOff,
+  });
+
+  /// Default `{{watchName}}`.
+  final String? title;
+
+  /// Default `{{status}} · {{battery}}`.
+  final String? text;
+
+  /// Default `Battery {{percent}}%`.
+  final String? battery;
+
+  /// Default `Charging {{percent}}%`.
+  final String? charging;
+
+  final String? connected;
+  final String? connecting;
+  final String? disconnected;
+  final String? bluetoothOff;
+
+  Map<String, Object?> toMap() {
+    final statuses = {
+      if (connected != null) 'connected': connected,
+      if (connecting != null) 'connecting': connecting,
+      if (disconnected != null) 'disconnected': disconnected,
+      if (bluetoothOff != null) 'bluetoothOff': bluetoothOff,
+    };
+    return {
+      if (title != null) 'title': title,
+      if (text != null) 'text': text,
+      if (battery != null) 'battery': battery,
+      if (charging != null) 'charging': charging,
+      if (statuses.isNotEmpty) 'statuses': statuses,
+    };
+  }
+}
+
+/// One HTTP request of [HBandSdk.setEmergencyReport].
+///
+/// Strings in [url], [query], [headers] and [body] may contain placeholders,
+/// filled in for each emergency:
+///
+/// | placeholder        | value                                                    |
+/// |--------------------|----------------------------------------------------------|
+/// | `{{lat}}` `{{lng}}` `{{accuracy}}` | phone location ("" when unavailable)   |
+/// | `{{locationTime}}` | location time, ISO-8601 UTC (event time without location)|
+/// | `{{locationSource}}` | `gps` / `network` (fresh fix), `last` (last known fix, up to 24 h old), "" |
+/// | `{{locationAgeSec}}` | age of the location in seconds ("" without location)   |
+/// | `{{eventTime}}`    | detection time, ISO-8601 UTC                             |
+/// | `{{eventTimeMs}}`  | detection time, ms since epoch                           |
+/// | `{{eventId}}` `{{eventType}}` | the guard event                               |
+/// | `{{mac}}` `{{watchName}}`     | the saved watch                               |
+///
+/// The location is a last-known fix under 2 minutes old when there is one; else a
+/// fresh GPS or network (Wi-Fi / cell, works indoors) fix, whichever comes first
+/// within 5 seconds; else the newest last-known fix of the last 24 hours — send
+/// `{{locationTime}}` or `{{locationAgeSec}}` so the receiver can show its age.
+/// A background app only gets a location with background location access (or the
+/// opt-in location foreground service type); without it the fields are empty.
+class HBandEmergencyReportRequest {
+  const HBandEmergencyReportRequest({
+    required this.url,
+    this.method = 'POST',
+    this.headers = const {},
+    this.query = const {},
+    this.body,
+  });
+
+  final String url;
+
+  /// `POST`, `GET`, `PUT`, ...; the body is not sent with `GET`.
+  final String method;
+
+  /// E.g. `{'Authorization': 'Bearer <token>'}`. JSON content type is the default.
+  final Map<String, String> headers;
+  final Map<String, String> query;
+
+  /// JSON body (map / list); placeholders in its strings are filled in.
+  final Object? body;
+
+  Map<String, Object?> toMap() => {
+    'url': url,
+    'method': method,
+    'headers': headers,
+    'query': query,
+    if (body != null) 'body': body,
+  };
+}
+
+/// Result of [HBandSdk.setEmergencyReport] / [HBandSdk.getEmergencyReport].
+class HBandEmergencyReportInfo {
+  const HBandEmergencyReportInfo({
+    required this.supported,
+    required this.configured,
+    this.backgroundLocation = false,
+    this.urls = const [],
+  });
+
+  /// Android: the guard service runs with the location type right now, so a report
+  /// sent while the app is swiped away can include the location. Needs
+  /// `android.permission.FOREGROUND_SERVICE_LOCATION` in the app manifest, location
+  /// permission, and the app opened once after the service (re)started.
+  final bool backgroundLocation;
+
+  /// False on iOS.
+  final bool supported;
+  final bool configured;
+
+  /// `METHOD url` of each configured request.
+  final List<String> urls;
+
+  factory HBandEmergencyReportInfo.fromMap(Map<dynamic, dynamic>? map) =>
+      HBandEmergencyReportInfo(
+        supported: map?['supported'] as bool? ?? false,
+        configured: map?['configured'] as bool? ?? false,
+        backgroundLocation: map?['backgroundLocation'] as bool? ?? false,
+        urls: [
+          for (final r in (map?['requests'] as List?) ?? const [])
+            "${(r as Map)['method']} ${r['url']}",
+        ],
+      );
 }
 
 /// One notification the watch sent, captured on any GATT characteristic.

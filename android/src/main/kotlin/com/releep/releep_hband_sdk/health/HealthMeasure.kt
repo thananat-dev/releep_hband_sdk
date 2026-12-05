@@ -83,6 +83,7 @@ class HealthMeasure(
     private var temperatureBusyRetries = 0
     private var temperatureRetryScheduled = false
     private var lastTemperatureBase: Double? = null
+    private var lastTemperatureValue: Double? = null
     /** Callbacks of an attempt that was already retried are ignored. */
     private var temperatureAttempt = 0
     private val temperatureRetry = Runnable { startTemperatureMeasurement() }
@@ -254,30 +255,40 @@ class HealthMeasure(
                 if (data.temptureBase > 0) {
                     lastTemperatureBase = HealthSync.round2(data.temptureBase.toDouble())
                 }
+                if (data.tempture > 0) {
+                    lastTemperatureValue = HealthSync.round2(data.tempture.toDouble())
+                }
+                // deviceState 1..7 is documented as "busy", but some watches (VIGOR)
+                // report 7 throughout their own measurement, with progress and a
+                // value. A watch that reports progress or a value is measuring.
+                val measuring = data.progress > 0 || data.tempture > 0
                 when {
                     data.oprate == 0 -> fail("Temperature measurement not supported")
-                    data.deviceState in 1..7 -> retryTemperatureAfterBusy()
+                    // Closed by the watch (we never stop it ourselves while measuring).
+                    data.oprate == 2 -> lastTemperatureValue?.let { finishTemperature(it) }
+                        ?: retryTemperatureAfterBusy()
                     data.deviceState == 8 -> fail("Watch battery is low")
                     data.deviceState == 9 -> fail("Temperature sensor error")
+                    data.deviceState in 1..7 && !measuring -> retryTemperatureAfterBusy()
                     else -> {
                         update(
                             data.progress,
                             data.tempture.takeIf { it > 0 },
                             lastTemperatureBase?.let { mapOf("base_temp" to it) } ?: emptyMap(),
                         )
-                        if (data.progress >= 100 && data.tempture > 0) {
-                            succeed(
-                                mutableMapOf<String, Any?>(
-                                    "value" to HealthSync.round2(data.tempture.toDouble()),
-                                ).apply {
-                                    lastTemperatureBase?.let { this["base_temp"] = it }
-                                },
-                            )
-                        }
+                        if (data.progress >= 100) lastTemperatureValue?.let { finishTemperature(it) }
                     }
                 }
             }
         }
+    }
+
+    private fun finishTemperature(value: Double) {
+        succeed(
+            mutableMapOf<String, Any?>("value" to value).apply {
+                lastTemperatureBase?.let { this["base_temp"] = it }
+            },
+        )
     }
 
     private fun retryTemperatureAfterBusy() {

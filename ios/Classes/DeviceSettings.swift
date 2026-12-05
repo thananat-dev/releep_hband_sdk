@@ -37,6 +37,7 @@ final class DeviceSettings {
         ("autoHeartDetect", 5),         // VPSettingAutomaticHRTest
         ("autoBpDetect", 6),            // VPSettingAutomaticBPTest
         ("lowSpo2hRemain", 11),         // VPSettingOxygenLowerRemind
+        ("spo2AutoDetect", 1000),       // VPSettingAutomaticOxygenTest (SpO2 auto detection, night)
         ("autoHrv", 13),                // VPSettingAutomaticHRVTest
         ("autoTemperatureDetect", 24),  // VPSettingAutomaticTemperatureTest
         ("bloodGlucoseDetection", 27),  // VPSettingAutomaticBloodGlucoseTest
@@ -67,7 +68,7 @@ final class DeviceSettings {
     /// Not included on purpose: auto-answer calls, ECG always on (battery), voice read-out
     /// and UI / unit switches.
     static let defaultOn = [
-        "fallDetection", "sos", "autoHeartDetect", "autoBpDetect", "lowSpo2hRemain", "autoHrv",
+        "fallDetection", "sos", "autoHeartDetect", "autoBpDetect", "lowSpo2hRemain", "spo2AutoDetect", "autoHrv",
         "autoTemperatureDetect", "bloodGlucoseDetection", "stressDetect", "metDetect",
         "bloodComponentDetect", "ppg", "sportOverRemain", "disconnectRemind",
     ]
@@ -154,7 +155,15 @@ final class DeviceSettings {
     /// One base-function command. `state` 0 = read, 1 = open, 2 = close.
     /// Calls back with the complete state raw value (0 unsupported, 1 on, 2 off, 3 failed, 4 done)
     /// or nil on timeout.
+    /// SpO2 auto detection: the watch reports it in the peripheral model, not through
+    /// a read command (as in the SDK demo). oxygenType 0 = no SpO2 function.
+    private static let spo2AutoRaw = 1000
+
     private func runSwitch(_ key: String, state: Int, _ done: @escaping (Int?) -> Void) {
+        if Self.rawByKey[key] == Self.spo2AutoRaw, let model = manager.ble.peripheralModel {
+            if model.oxygenType == 0 { return DispatchQueue.main.async { done(0) } }
+            if state == 0 { return DispatchQueue.main.async { done(model.oxygenAutoDetectType == 1 ? 1 : 2) } }
+        }
         guard let raw = Self.rawByKey[key],
               let type = VPSettingBaseFunctionSwitchType(rawValue: raw),
               let setting = VPSettingFunctionState(rawValue: state),
@@ -172,6 +181,9 @@ final class DeviceSettings {
             var value = complete.rawValue
             // "Done" without a state after a write → the requested state.
             if value == 4 && state != 0 { value = state }
+            if raw == Self.spo2AutoRaw, value == 1 || value == 2 {
+                self.manager.ble.peripheralModel?.oxygenAutoDetectType = value == 1 ? 1 : 0
+            }
             once(value == 3 ? nil : value)
         }
     }

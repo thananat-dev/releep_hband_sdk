@@ -114,10 +114,15 @@ final class HBandManager {
         ble.vpBleConnectStateChangeBlock = { [weak self] connectState in
             DispatchQueue.main.async { self?.onGlobalConnectState(connectState.rawValue) }
         }
+        ble.vpBleCentralManageChangeBlock = { [weak self] bleState in
+            DispatchQueue.main.async { self?.onPhoneBluetoothState(bleState) }
+        }
         // A watch SOS call may have started while the app was suspended.
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
-                                               object: nil, queue: .main) { _ in
+                                               object: nil, queue: .main) { [weak self] _ in
             CallSosDetector.shared.checkOngoingCalls()
+            // Timers do not run while suspended: reconnect now instead of at the next tick.
+            if let self = self, self.state != HBandManager.stateReady { self.autoRestore() }
         }
     }
 
@@ -142,7 +147,8 @@ final class HBandManager {
 
     // MARK: - Scan
 
-    func startScan(timeout: TimeInterval, silent: Bool = false, watchId: String? = nil, watchName: String? = nil) {
+    func startScan(timeout: TimeInterval, silent: Bool = false, watchId: String? = nil, watchName: String? = nil,
+                   watchPeripheralId: String? = nil) {
         initialize()
         if scanning { stopScan() }
         scanning = true
@@ -169,7 +175,8 @@ final class HBandManager {
         }
         // A watch whose link iOS already holds (e.g. connected for calls) stops
         // advertising, so the scan above never sees it — offer it from the system.
-        if let (model, id) = systemLinkedWatch(watchId: watchId, watchName: watchName) {
+        if let (model, id) = systemLinkedWatch(watchId: watchId, watchName: watchName,
+                                               watchPeripheralId: watchPeripheralId) {
             report(model, id)
         } else if !silent && watchId == nil {
             // Manual scan for a new watch: list every Veepoo watch iOS holds. No
@@ -309,6 +316,27 @@ final class HBandManager {
             fail("Connection timed out")
         case 7: // BleConfirmTimeout
             fail("Not confirmed on the watch in time")
+        default:
+            break
+        }
+    }
+
+    /// Phone Bluetooth off: say so and stop waiting on the link. Back on: reconnect
+    /// after a short settle instead of waiting for the next watchdog tick.
+    private func onPhoneBluetoothState(_ bleState: VPCentralManagerState) {
+        switch bleState {
+        case .poweredOff:
+            activeSync?.abort("phone Bluetooth off")
+            restoreTimer?.invalidate()
+            restoreTimer = nil
+            restoreInProgress = false
+            guard HBandSession.isConfigured else { return }
+            setState(HBandManager.stateDisconnected, "Bluetooth is off")
+            recordStatus("Phone Bluetooth off — will reconnect when it is back on")
+        case .poweredOn:
+            guard HBandSession.isConfigured, state != HBandManager.stateReady else { return }
+            recordStatus("Phone Bluetooth on — reconnecting the watch")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.autoRestore() }
         default:
             break
         }
@@ -571,12 +599,14 @@ final class HBandManager {
         return central.retrieveConnectedPeripherals(withServices: HBandManager.watchServices)
     }
 
-    private func systemLinkedWatch(watchId: String?, watchName: String?) -> (VPPeripheralModel, String)? {
+    private func systemLinkedWatch(watchId: String?, watchName: String?,
+                                   watchPeripheralId: String? = nil) -> (VPPeripheralModel, String)? {
         let isSessionWatch = HBandSession.isConfigured && (watchId == nil
             || watchId?.uppercased() == HBandSession.scanId?.uppercased()
             || watchId?.uppercased() == HBandSession.deviceId?.uppercased())
         let id = isSessionWatch ? HBandSession.scanId : watchId
-        let peripheralId = isSessionWatch ? HBandSession.peripheralId : nil
+        let peripheralId = (isSessionWatch ? HBandSession.peripheralId : nil)
+            ?? watchPeripheralId.flatMap { $0.isEmpty ? nil : $0.uppercased() }
         let name = isSessionWatch && !HBandSession.name.isEmpty ? HBandSession.name : watchName
         guard let id = id, !id.isEmpty else { return nil }
 
@@ -584,13 +614,10 @@ final class HBandManager {
         NSLog("HBand linked by iOS: %@ (looking for %@ name=%@ peripheralId=%@)",
               linked.map { "\($0.name ?? "?") \($0.identifier.uuidString)" }.description,
               id, name ?? "nil", peripheralId ?? "nil")
-        let found: CBPeripheral?
-        if let peripheralId = peripheralId {
-            found = linked.first { $0.identifier.uuidString == peripheralId }
-        } else {
-            let named = linked.filter { name != nil && !name!.isEmpty && $0.name == name }
-            found = named.count == 1 ? named[0] : nil
-        }
+        // Peripheral id first; else the name, when exactly one linked watch has it.
+        let named = linked.filter { name != nil && !name!.isEmpty && $0.name == name }
+        let found = peripheralId.flatMap { id in linked.first { $0.identifier.uuidString == id } }
+            ?? (named.count == 1 ? named[0] : nil)
         guard let found = found, let model = VPPeripheralModel(peripher: found) else { return nil }
         recordStatus("Watch linked by iOS — connecting without scan")
         return (model, id)

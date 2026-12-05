@@ -1,6 +1,10 @@
 package com.releep.releep_hband_sdk.core
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -108,6 +112,8 @@ object HBandManager {
         val extra: JSONObject,
         @Volatile var webhookStatus: String = "not sent",
         @Volatile var acknowledged: Boolean = false,
+        /** Native emergency report ([EmergencyReporter]): off / sending / sent / failed: ... */
+        @Volatile var reportStatus: String = "off",
     ) {
         fun toMap(): Map<String, Any?> = mapOf(
             "id" to id,
@@ -115,6 +121,7 @@ object HBandManager {
             "timestamp" to timestamp,
             "detail" to detail,
             "webhookStatus" to webhookStatus,
+            "reportStatus" to reportStatus,
             "acknowledged" to acknowledged,
             "data" to jsonToMap(extra),
         )
@@ -196,9 +203,62 @@ object HBandManager {
             // Captures frames on every channel, JieLi included (diagnostics).
             FrameTap.install()
             PhoneFeatures.init()
+            registerBluetoothStateReceiver(ctx)
             sdkReady = true
         } catch (e: Exception) {
             Log.e(TAG, "SDK init failed: $e")
+        }
+    }
+
+    // ===================================================================
+    // Phone Bluetooth on / off
+    // ===================================================================
+
+    /** After Bluetooth comes back on, the BLE stack needs a moment before it can connect. */
+    private const val BT_ON_SETTLE_MS = 2_000L
+    private val restoreAfterBtOn = Runnable { if (monitoring) autoRestoreConnection() }
+
+    private fun registerBluetoothStateReceiver(ctx: Context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                if (intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+                when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
+                    BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> main.post { onBluetoothOff() }
+                    BluetoothAdapter.STATE_ON -> main.post {
+                        if (!WatchSession.isConfigured(ctx)) return@post
+                        recordStatus("Phone Bluetooth on — reconnecting the watch")
+                        main.removeCallbacks(restoreAfterBtOn)
+                        main.postDelayed(restoreAfterBtOn, BT_ON_SETTLE_MS)
+                    }
+                }
+            }
+        }
+        try {
+            ctx.registerReceiver(receiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
+        } catch (e: Exception) {
+            Log.w(TAG, "Bluetooth state receiver failed: $e")
+        }
+    }
+
+    /** The link is gone with the radio: end what waits on it and say why. */
+    private fun onBluetoothOff() {
+        main.removeCallbacks(restoreAfterBtOn)
+        main.removeCallbacks(restoreStalled)
+        // Clear the SDK's link record, or after Bluetooth is back it may still
+        // count the dead link as connected and skip the real reconnect.
+        try {
+            VPOperateManager.getInstance().disconnectWatch(IBleWriteResponse { })
+        } catch (_: Exception) {
+        }
+        val wasLinked = linkConnected || state == STATE_READY
+        PhoneFeatures.onLinkLost()
+        linkConnected = false
+        sessionSynced = false
+        restoreInProgress = false
+        activeSync?.abort("phone Bluetooth off")
+        if (app?.let { WatchSession.isConfigured(it) } == true && (wasLinked || state != STATE_DISCONNECTED)) {
+            setState(STATE_DISCONNECTED, "Bluetooth is off")
+            recordStatus("Phone Bluetooth off — will reconnect when it is back on")
         }
     }
 
@@ -395,6 +455,7 @@ object HBandManager {
     private fun onSessionReady(mac: String, name: String?, password: String) {
         val ctx = app ?: return
         sessionSynced = true
+        main.removeCallbacks(restoreStalled)
         restoreInProgress = false
         linkConnected = true
         WatchSession.save(ctx, mac, name, password)
@@ -403,6 +464,9 @@ object HBandManager {
         finishConnect(true, null)
         PhoneFeatures.onSessionReady()
         DeviceSettings.onSessionReady()
+        // Battery for the guard notification, after the first commands / sync started.
+        main.removeCallbacks(batteryPoll)
+        main.postDelayed(batteryPoll, 20_000L)
         // JieLi call signal: tells a watch-dialled (SOS) call from a phone-dialled one.
         FrameTap.subscribeJieLi(ctx, mac)
         if (WatchSession.isGuardEnabled(ctx)) {
@@ -447,6 +511,9 @@ object HBandManager {
             VPOperateManager.getInstance().disconnectWatch(IBleWriteResponse { })
         } catch (_: Exception) {
         }
+        // Before the session (and its MAC) is cleared.
+        PhoneFeatures.forgetCallBt(context, WatchSession.mac(context))
+        GuardNotifications.clearBattery(context)
         main.removeCallbacksAndMessages(null)
         watchdogStarted = false
         linkConnected = false
@@ -550,7 +617,8 @@ object HBandManager {
         main.postDelayed(object : Runnable {
             override fun run() {
                 if (!watchdogStarted) return
-                if (monitoring) {
+                // Bluetooth off: nothing to try; the state receiver reconnects when it is back on.
+                if (monitoring && isBluetoothEnabled()) {
                     refreshLinkState()
                     if (!(linkConnected && sessionSynced) && !restoreInProgress && pendingConnect == null && !isBusy()) {
                         autoRestoreConnection()
@@ -575,6 +643,11 @@ object HBandManager {
         currentName = name
         restoreInProgress = true
         recordStatus("Auto-restoring watch session…")
+        // A restore can hang (e.g. right after phone Bluetooth came back on, the SDK
+        // keeps a half-open link and the password check never answers). Without a
+        // limit restoreInProgress stays true and the watchdog never retries.
+        main.removeCallbacks(restoreStalled)
+        main.postDelayed(restoreStalled, RESTORE_TIMEOUT_MS)
         val manager = VPOperateManager.getInstance()
         // Reconnect → no confirmation prompt on the watch.
         manager.setDeviceShowConfirm(false)
@@ -600,7 +673,25 @@ object HBandManager {
         })
     }
 
+    private const val RESTORE_TIMEOUT_MS = 30_000L
+
+    private val restoreStalled = Runnable {
+        if (!restoreInProgress || state == STATE_READY) return@Runnable
+        Log.w(TAG, "auto-restore stalled — dropping the link and retrying")
+        recordStatus("Reconnect stalled — retrying")
+        try {
+            VPOperateManager.getInstance().disconnectWatch(IBleWriteResponse { })
+        } catch (_: Exception) {
+        }
+        linkConnected = false
+        sessionSynced = false
+        restoreFailed()
+        // Retry soon instead of waiting for the next watchdog tick.
+        main.postDelayed({ if (monitoring && isBluetoothEnabled()) autoRestoreConnection() }, 3_000L)
+    }
+
     private fun restoreFailed() {
+        main.removeCallbacks(restoreStalled)
         restoreInProgress = false
         if (state != STATE_PASSWORD_FAILED) setState(STATE_DISCONNECTED, "Watch not reachable — retrying")
     }
@@ -622,6 +713,7 @@ object HBandManager {
                     Constants.STATUS_DISCONNECTED -> {
                         linkConnected = false
                         sessionSynced = false
+                        PhoneFeatures.onLinkLost()
                         // A sync waiting on a dead link would stay BUSY until
                         // every step timed out — end it now.
                         activeSync?.abort("watch disconnected")
@@ -813,6 +905,7 @@ object HBandManager {
                             extra = item.optJSONObject("data") ?: JSONObject(),
                             webhookStatus = item.optString("webhookStatus", "not sent"),
                             acknowledged = item.optBoolean("acknowledged", false),
+                            reportStatus = item.optString("reportStatus", "off"),
                         )
                     )
                 }
@@ -821,6 +914,7 @@ object HBandManager {
                 Log.e(TAG, "Could not restore emergency events: $e")
             }
         }
+        main.post { resumeUnfinishedReports(context) }
     }
 
     private fun persistEmergencyEvents() {
@@ -837,6 +931,7 @@ object HBandManager {
                             .put("detail", event.detail)
                             .put("data", event.extra)
                             .put("webhookStatus", event.webhookStatus)
+                            .put("reportStatus", event.reportStatus)
                             .put("acknowledged", event.acknowledged)
                     )
                 }
@@ -844,6 +939,35 @@ object HBandManager {
         context.getSharedPreferences(EVENT_PREFS, Context.MODE_PRIVATE)
             .edit().putString(EVENT_PREFS_KEY, array.toString()).apply()
     }
+
+    /** Sends an emergency to the app's backend natively (see [EmergencyReporter]). */
+    private fun startReport(context: Context, event: GuardEvent) {
+        if (!isEmergencyType(event.type) || event.extra.optBoolean("simulated")) return
+        if (!EmergencyReporter.isConfigured(context)) {
+            event.reportStatus = "off"
+            return
+        }
+        EmergencyReporter.report(context, event.id, event.type, event.timestamp) { status ->
+            event.reportStatus = status
+            persistEmergencyEvents()
+            listener?.onEvent(event.toMap())
+        }
+    }
+
+    /** Reports the app could not finish because the process died are sent again. */
+    private fun resumeUnfinishedReports(context: Context) {
+        val now = System.currentTimeMillis()
+        val unfinished = synchronized(events) {
+            events.filter {
+                isEmergencyType(it.type) && !it.acknowledged &&
+                    (it.reportStatus == "sending" || it.reportStatus.endsWith("retrying")) &&
+                    now - it.timestamp < REPORT_RESUME_MAX_AGE_MS
+            }
+        }
+        unfinished.forEach { startReport(context, it) }
+    }
+
+    private const val REPORT_RESUME_MAX_AGE_MS = 30 * 60_000L
 
     private fun isEmergencyType(type: String): Boolean =
         type == EVENT_EMERGENCY_ALARM || type == EVENT_SOS_PRESSED || type == EVENT_FALL_DETECTED
@@ -890,6 +1014,7 @@ object HBandManager {
                 event.webhookStatus = "webhook off"
             }
         }
+        if (alert && ctx != null) startReport(ctx, event)
         if (alert && ctx != null && WatchSession.isEmergencyNotification(ctx)) {
             GuardNotifications.postEmergency(ctx, event.id, "🆘 Emergency from watch", detail)
         }
@@ -925,6 +1050,28 @@ object HBandManager {
         state = newState
         stateMessage = message
         listener?.onConnectionChanged(connectionState())
+        app?.let { GuardNotifications.refreshService(it) }
+    }
+
+    /** connected / connecting / disconnected / bluetoothOff, for the guard notification. */
+    fun guardStatus(context: Context): String = when {
+        !isBluetoothEnabled() -> "bluetoothOff"
+        state == STATE_READY -> "connected"
+        state == STATE_CONNECTING || state == STATE_VERIFYING || restoreInProgress -> "connecting"
+        else -> "disconnected"
+    }
+
+    private const val BATTERY_POLL_MS = 30 * 60_000L
+
+    /** Keeps the battery in the guard notification current while the app is not syncing. */
+    private val batteryPoll = object : Runnable {
+        override fun run() {
+            main.removeCallbacks(this)
+            val ctx = app ?: return
+            if (!monitoring) return
+            if (state == STATE_READY && sessionSynced && !isBusy()) readBattery(ctx) { }
+            main.postDelayed(this, BATTERY_POLL_MS)
+        }
     }
 
     fun readBattery(context: Context, done: (Map<String, Any?>?) -> Unit) {
@@ -941,6 +1088,8 @@ object HBandManager {
                 if (answered) return@post
                 answered = true
                 main.removeCallbacks(timeout)
+                val percent = if (data.isPercent) data.batteryPercent else data.batteryLevel * 25
+                app?.let { GuardNotifications.updateBattery(it, percent, data.powerModel == 1) }
                 done(
                     mapOf(
                         "isPercent" to data.isPercent,

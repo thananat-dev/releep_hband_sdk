@@ -7,11 +7,16 @@ import android.util.Log
 import com.inuker.bluetooth.library.Code
 import com.veepoo.protocol.VPOperateManager
 import com.veepoo.protocol.listener.base.IBleWriteResponse
+import com.veepoo.protocol.listener.data.IAllSetDataListener
 import com.veepoo.protocol.listener.data.IAutoMeasureSettingDataListener
 import com.veepoo.protocol.listener.data.ICustomSettingDataListener
+import com.veepoo.protocol.model.datas.AllSetData
 import com.veepoo.protocol.model.datas.AutoMeasureData
+import com.veepoo.protocol.model.enums.EAllSetStatus
+import com.veepoo.protocol.model.enums.EAllSetType
 import com.veepoo.protocol.model.enums.ECustomStatus
 import com.veepoo.protocol.model.enums.EFunctionStatus
+import com.veepoo.protocol.model.settings.AllSetSetting
 import com.veepoo.protocol.model.settings.CustomSetting
 import com.veepoo.protocol.model.settings.CustomSettingData
 import com.veepoo.protocol.shareprence.VpSpGetUtil
@@ -21,6 +26,9 @@ import com.veepoo.protocol.shareprence.VpSpGetUtil
  *
  *  - **Custom setting** (`readCustomSetting` / `changeCustomSetting`): on/off of watch
  *    features, incl. fall detection and the automatic health detections.
+ *  - **SpO2 auto detection** (`readSpo2hAutoDetect` / `settingSpo2hAutoDetect`): the watch
+ *    measures SpO2 by itself in a time slot (night by default). Exposed as the switch
+ *    [SPO2_AUTO] next to the custom-setting switches.
  *  - **Auto measure** (`readAutoMeasureSettingData` / `setAutoMeasureSettingData`):
  *    per health type, whether the watch measures by itself, in which time slot and how often.
  *
@@ -88,6 +96,12 @@ object DeviceSettings {
         "metricSystem" to Switch({ it.metricSystem }, { d, v -> d.metricSystem = v }),
     )
 
+    /**
+     * SpO2 auto detection. Not part of the custom setting: read / written with its own
+     * command (see [readSpo2Auto]). Without it the watch only measures SpO2 on demand.
+     */
+    const val SPO2_AUTO = "spo2AutoDetect"
+
     /** Turned on by itself, once per paired watch: emergency detection only. */
     val AUTO_ON: List<String> = listOf("fallDetection", "sos")
 
@@ -102,6 +116,7 @@ object DeviceSettings {
         "autoHeartDetect",
         "autoBpDetect",
         "lowSpo2hRemain",
+        SPO2_AUTO,
         "autoHrv",
         "autoTemperatureDetect",
         "bloodGlucoseDetection",
@@ -113,7 +128,7 @@ object DeviceSettings {
         "disconnectRemind",
     )
 
-    val KEYS: Set<String> get() = SWITCHES.keys
+    val KEYS: Set<String> get() = SWITCHES.keys + SPO2_AUTO
 
     // ===================================================================
     // Session hooks (called by HBandManager)
@@ -144,7 +159,23 @@ object DeviceSettings {
     /** Reads every switch from the watch. Result: see [customToMap]. */
     fun read(context: Context, done: (Map<String, Any?>?, String?) -> Unit) {
         precheck()?.let { return done(null, it) }
-        readRaw { data, error -> done(data?.let { customToMap(context, it) }, error) }
+        readRaw { data, error ->
+            if (data == null) return@readRaw done(null, error)
+            val map = customToMap(context, data)
+            withSpo2Auto(context, map) { done(it, null) }
+        }
+    }
+
+    /** Adds the [SPO2_AUTO] state to a [customToMap] result. */
+    private fun withSpo2Auto(context: Context, map: Map<String, Any?>, done: (Map<String, Any?>) -> Unit) {
+        fun put(state: String) {
+            @Suppress("UNCHECKED_CAST")
+            val switches = LinkedHashMap(map["switches"] as Map<String, String>)
+            switches[SPO2_AUTO] = state
+            done(map + ("switches" to switches))
+        }
+        if (!supportsSpo2Auto(context)) return put(UNSUPPORTED)
+        readSpo2Auto { data, _ -> put(spo2AutoState(data)) }
     }
 
     /**
@@ -153,13 +184,45 @@ object DeviceSettings {
      * Unknown keys → `INVALID_ARGUMENT`.
      */
     fun update(context: Context, changes: Map<String, Boolean>, done: (Map<String, Any?>?, String?) -> Unit) {
-        val unknown = changes.keys - SWITCHES.keys
+        val unknown = changes.keys - KEYS
         if (unknown.isNotEmpty() || changes.isEmpty()) return done(null, "INVALID_ARGUMENT")
         precheck()?.let { return done(null, it) }
-        // Always start from a fresh read: the write sends every switch, so a stale copy
-        // would undo changes made on the watch itself.
+        val custom = changes - SPO2_AUTO
+        updateCustom(context, custom) { map, skipped, error ->
+            if (map == null) return@updateCustom done(null, error ?: "FAILED")
+            val spo2 = changes[SPO2_AUTO]
+            if (spo2 == null) {
+                if (skipped.size == changes.size) return@updateCustom done(null, "UNSUPPORTED")
+                return@updateCustom done(map + ("skipped" to skipped), null)
+            }
+            updateSpo2Auto(context, spo2) { data, spo2Error ->
+                val allSkipped = skipped.toMutableList()
+                if (spo2Error == "UNSUPPORTED") allSkipped += SPO2_AUTO
+                if (allSkipped.size == changes.size) return@updateSpo2Auto done(null, "UNSUPPORTED")
+                if (spo2Error != null && spo2Error != "UNSUPPORTED" && custom.isEmpty()) {
+                    return@updateSpo2Auto done(null, spo2Error)
+                }
+                @Suppress("UNCHECKED_CAST")
+                val switches = LinkedHashMap(map["switches"] as Map<String, String>)
+                switches[SPO2_AUTO] = if (spo2Error == "UNSUPPORTED") UNSUPPORTED else spo2AutoState(data)
+                val result = map + ("switches" to switches) + ("skipped" to allSkipped)
+                done(if (spo2Error != null && spo2Error != "UNSUPPORTED") result + ("failed" to listOf(SPO2_AUTO)) else result, null)
+            }
+        }
+    }
+
+    /**
+     * Custom-setting part of [update]. Result: (map, skipped keys, error).
+     * Always starts from a fresh read: the write sends every switch, so a stale copy
+     * would undo changes made on the watch itself.
+     */
+    private fun updateCustom(
+        context: Context,
+        changes: Map<String, Boolean>,
+        done: (Map<String, Any?>?, List<String>, String?) -> Unit,
+    ) {
         readRaw { current, readError ->
-            if (current == null) return@readRaw done(null, readError ?: "FAILED")
+            if (current == null) return@readRaw done(null, emptyList(), readError ?: "FAILED")
             val skipped = mutableListOf<String>()
             var changed = false
             for ((key, on) in changes) {
@@ -175,13 +238,10 @@ object DeviceSettings {
                     changed = true
                 }
             }
-            if (skipped.size == changes.size) return@readRaw done(null, "UNSUPPORTED")
-            if (!changed) {
-                return@readRaw done(customToMap(context, current) + ("skipped" to skipped), null)
-            }
+            if (!changed) return@readRaw done(customToMap(context, current), skipped, null)
             writeRaw(current) { written, writeError ->
-                if (written == null) return@writeRaw done(null, writeError ?: "FAILED")
-                done(customToMap(context, written) + ("skipped" to skipped), null)
+                if (written == null) return@writeRaw done(null, skipped, writeError ?: "FAILED")
+                done(customToMap(context, written), skipped, null)
             }
         }
     }
@@ -214,18 +274,63 @@ object DeviceSettings {
         )
     }
 
+    /**
+     * The watch can answer a read in several notifications, the first ones holding only
+     * part of the switches. Waits [READ_SETTLE_MS] after the last one and keeps the most
+     * complete copy, so the switch list does not change from one read to the next.
+     */
     private fun readRaw(done: (CustomSettingData?, String?) -> Unit) {
         run(done) { finish ->
-            val listener = ICustomSettingDataListener { data ->
-                if (data == null || data.status == ECustomStatus.FAIL) {
-                    finish(null, "FAILED")
-                } else {
+            var best: CustomSettingData? = null
+            var bestCount = -1
+            val settle = Runnable {
+                val data = best
+                if (data == null) finish(null, "FAILED") else {
                     lastCustom = data
                     finish(data, null)
                 }
             }
+            val listener = ICustomSettingDataListener { data ->
+                main.post {
+                    if (data == null || data.status == ECustomStatus.FAIL) {
+                        if (best == null) {
+                            main.removeCallbacks(settle)
+                            finish(null, "FAILED")
+                        }
+                        return@post
+                    }
+                    val count = knownCount(data)
+                    Log.d(TAG, "custom setting reply: $count/${SWITCHES.size} supported ${supportedKeys(data)}")
+                    if (count >= bestCount) {
+                        best = data
+                        bestCount = count
+                    }
+                    main.removeCallbacks(settle)
+                    main.postDelayed(settle, READ_SETTLE_MS)
+                }
+            }
             VPOperateManager.getInstance().readCustomSetting(writeResponse(finish), listener)
         }
+    }
+
+    private const val READ_SETTLE_MS = 800L
+
+    private fun merged(sent: CustomSettingData, reported: CustomSettingData?): CustomSettingData {
+        if (reported == null) return sent
+        for (sw in SWITCHES.values) {
+            val status = try { sw.get(reported) } catch (_: Throwable) { null }
+            if (isSupported(status)) try { sw.set(sent, status!!) } catch (_: Throwable) {}
+        }
+        return sent
+    }
+
+    private fun supportedKeys(data: CustomSettingData): List<String> = SWITCHES.filter { (_, sw) ->
+        isSupported(try { sw.get(data) } catch (_: Throwable) { null })
+    }.keys.toList()
+
+    /** Switches whose support the reply states (supported or not). */
+    private fun knownCount(data: CustomSettingData): Int = SWITCHES.values.count { sw ->
+        isSupported(try { sw.get(data) } catch (_: Throwable) { null })
     }
 
     private fun writeRaw(data: CustomSettingData, done: (CustomSettingData?, String?) -> Unit) {
@@ -234,13 +339,75 @@ object DeviceSettings {
                 if (reported?.status == ECustomStatus.FAIL) {
                     finish(null, "FAILED")
                 } else {
-                    // Some firmwares answer with an empty copy — keep what was sent then.
-                    val result = if (reported?.fallDetection != null || reported?.autoHeartDetect != null) reported else data
+                    // The answer can be partial (switches missing or reported as unsupported):
+                    // start from what was sent and take only the switches the answer states.
+                    val result = merged(sent = data, reported = reported)
+                    Log.d(TAG, "custom setting written, supported: ${supportedKeys(result)}")
                     lastCustom = result
                     finish(result, null)
                 }
             }
             VPOperateManager.getInstance().changeCustomSetting(writeResponse(finish), listener, CustomSetting(data))
+        }
+    }
+
+    // ===================================================================
+    // SpO2 auto detection (own command, time slot + on/off)
+    // ===================================================================
+
+    private fun supportsSpo2Auto(context: Context) =
+        flag { VpSpGetUtil.getVpSpVariInstance(context).isSupportSpo2hDetectionSwitch }
+
+    private fun spo2AutoState(data: AllSetData?): String = when {
+        data == null -> UNKNOWN
+        data.oprateResult == EAllSetStatus.UNSUPPORT -> UNSUPPORTED
+        else -> if (data.isOpen == 1) ON else OFF
+    }
+
+    private fun readSpo2Auto(done: (AllSetData?, String?) -> Unit) {
+        run(done) { finish ->
+            val listener = IAllSetDataListener { data ->
+                when (data?.oprateResult) {
+                    null, EAllSetStatus.READ_FAIL, EAllSetStatus.UNKONW -> finish(null, "FAILED")
+                    else -> finish(data, null)
+                }
+            }
+            VPOperateManager.getInstance().readSpo2hAutoDetect(writeResponse(finish), listener)
+        }
+    }
+
+    /** Turns SpO2 auto detection on / off, keeping the time slot the watch has. */
+    private fun updateSpo2Auto(context: Context, on: Boolean, done: (AllSetData?, String?) -> Unit) {
+        if (!supportsSpo2Auto(context)) return done(null, "UNSUPPORTED")
+        readSpo2Auto { current, readError ->
+            if (current == null) return@readSpo2Auto done(null, readError ?: "FAILED")
+            if (current.oprateResult == EAllSetStatus.UNSUPPORT) return@readSpo2Auto done(null, "UNSUPPORTED")
+            if ((current.isOpen == 1) == on) return@readSpo2Auto done(current, null)
+            // The watch reports 00:00–00:00 when no slot was ever set: use the SDK's night slot.
+            val noSlot = current.startHour == current.endHour && current.startMinute == current.endMinute
+            val setting = AllSetSetting(
+                EAllSetType.SPO2H_NIGHT_AUTO_DETECT,
+                if (noSlot) 22 else current.startHour, if (noSlot) 0 else current.startMinute,
+                if (noSlot) 8 else current.endHour, if (noSlot) 0 else current.endMinute,
+                0, if (on) 1 else 0,
+            )
+            run(done) { finish ->
+                val listener = IAllSetDataListener { data ->
+                    when (data?.oprateResult) {
+                        EAllSetStatus.UNSUPPORT -> finish(null, "UNSUPPORTED")
+                        null, EAllSetStatus.OPEN_FAIL, EAllSetStatus.CLOSE_FAIL, EAllSetStatus.SETTING_FAIL,
+                        EAllSetStatus.UNKONW -> finish(null, "FAILED")
+                        else -> {
+                            // Some firmwares do not echo the state: keep what was sent then.
+                            if (data.oprateResult == EAllSetStatus.OPEN_SUCCESS) data.isOpen = 1
+                            if (data.oprateResult == EAllSetStatus.CLOSE_SUCCESS) data.isOpen = 0
+                            if (data.oprateResult == EAllSetStatus.SETTING_SUCCESS) data.isOpen = if (on) 1 else 0
+                            finish(data, null)
+                        }
+                    }
+                }
+                VPOperateManager.getInstance().settingSpo2hAutoDetect(writeResponse(finish), listener, setting)
+            }
         }
     }
 

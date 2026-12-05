@@ -13,6 +13,10 @@ abstract final class HBandDeviceSettingKey {
   static const autoHeartDetect = 'autoHeartDetect';
   static const autoBpDetect = 'autoBpDetect';
   static const lowSpo2hRemain = 'lowSpo2hRemain';
+
+  /// SpO2 measured by the watch itself (night slot set on the watch). Without it
+  /// SpO2 is only measured on demand, so a health sync returns no SpO2 records.
+  static const spo2AutoDetect = 'spo2AutoDetect';
   static const autoHrv = 'autoHrv';
   static const autoTemperatureDetect = 'autoTemperatureDetect';
   static const bloodGlucoseDetection = 'bloodGlucoseDetection';
@@ -47,6 +51,7 @@ abstract final class HBandDeviceSettingKey {
     autoHeartDetect,
     autoBpDetect,
     lowSpo2hRemain,
+    spo2AutoDetect,
     autoHrv,
     autoTemperatureDetect,
     bloodGlucoseDetection,

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
@@ -78,16 +79,20 @@ abstract final class HBandSdk {
   /// [watchId] / [watchName]: the watch being looked for (MAC + name). On iOS a
   /// watch whose link iOS already holds (e.g. connected for calls) does not
   /// advertise; with these it is still reported, as [watchId], when no saved
-  /// session identifies it.
+  /// session identifies it. [watchPeripheralId] (iOS CoreBluetooth id of that
+  /// watch on this phone, e.g. saved when it was registered) identifies it more
+  /// reliably than the name, which must be the watch's Bluetooth name.
   static Future<void> startScan({
     Duration timeout = const Duration(seconds: 10),
     String? watchId,
     String? watchName,
+    String? watchPeripheralId,
   }) =>
       _method.invokeMethod('startScan', {
         'timeoutSeconds': timeout.inSeconds,
         if (watchId != null && watchId.isNotEmpty) 'watchId': watchId,
         if (watchName != null && watchName.isNotEmpty) 'watchName': watchName,
+        if (watchPeripheralId != null && watchPeripheralId.isNotEmpty) 'watchPeripheralId': watchPeripheralId,
       });
 
   static Future<void> stopScan() => _method.invokeMethod('stopScan');
@@ -219,6 +224,52 @@ abstract final class HBandSdk {
   /// Event id if the app was cold-started from an emergency notification.
   static Future<String?> getLaunchEmergencyEventId() =>
       _method.invokeMethod<String>('getLaunchEmergencyEventId');
+
+  // ---------------------------------------------------------------------------
+  // Guard notification (Android)
+  // ---------------------------------------------------------------------------
+
+  /// Texts of the ongoing "watch guard" notification (Android), in your app's
+  /// language. It shows the watch name, the connection and the watch battery, and
+  /// updates by itself when they change (battery: read after connecting, during a
+  /// sync and every 30 min). Null restores the English defaults. No-op on iOS.
+  static Future<void> setGuardNotification(HBandGuardNotificationTexts? texts) async {
+    await _method.invokeMethod('setGuardNotification', {
+      'texts': texts == null ? null : jsonEncode(texts.toMap()),
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Emergency report (Android)
+  // ---------------------------------------------------------------------------
+
+  /// Sends every emergency (SOS / fall) to your own backend natively, right when the
+  /// guard detects it — also while the Flutter UI is not running (app swiped away),
+  /// when your Dart code cannot run. Android only; on iOS this is a no-op
+  /// ([HBandEmergencyReportInfo.supported] is false).
+  ///
+  /// [requests] run in order, each only after the previous one answered 2xx; failed
+  /// requests are retried with back-off. Strings in the URL, query, headers and body
+  /// may contain placeholders filled in per emergency — see
+  /// [HBandEmergencyReportRequest]. Pass null to switch it off (e.g. on logout).
+  ///
+  /// The outcome is the event's [HBandEvent.reportStatus]; when it is `sent`, do not
+  /// report the event again from Dart. The configuration (tokens included) is kept
+  /// in the app's private storage; set it again whenever a token changes.
+  static Future<HBandEmergencyReportInfo> setEmergencyReport(
+    List<HBandEmergencyReportRequest>? requests,
+  ) async {
+    final config = requests == null || requests.isEmpty
+        ? null
+        : jsonEncode({'requests': requests.map((r) => r.toMap()).toList()});
+    return HBandEmergencyReportInfo.fromMap(
+      await _method.invokeMapMethod('setEmergencyReport', {'config': config}),
+    );
+  }
+
+  /// Whether a report is configured (URLs only; headers and bodies are not returned).
+  static Future<HBandEmergencyReportInfo> getEmergencyReport() async =>
+      HBandEmergencyReportInfo.fromMap(await _method.invokeMapMethod('getEmergencyReport'));
 
   // ---------------------------------------------------------------------------
   // Webhook
@@ -434,6 +485,29 @@ abstract final class HBandSdk {
   // ---------------------------------------------------------------------------
   // Diagnostics / platform specifics
   // ---------------------------------------------------------------------------
+
+  // ---------------------------------------------------------------------------
+  // One-shot commands
+  // ---------------------------------------------------------------------------
+
+  /// Makes the watch vibrate / ring so the user can find it. Returns `finding`
+  /// (alert running) or `found` (the watch confirmed it). Throws `UNSUPPORTED`
+  /// on watches without it. Other errors: `NOT_READY`, `BUSY`, `NOT_FOUND`,
+  /// `TIMEOUT`, `WRITE_FAILED`.
+  static Future<String?> findWatch() => _method.invokeMethod<String>('findWatch');
+
+  /// Stops the alert started by [findWatch].
+  static Future<void> stopFindWatch() => _method.invokeMethod('stopFindWatch');
+
+  /// Restarts the watch; its data is kept. The link drops and the guard
+  /// reconnects once the watch is back.
+  static Future<void> restartWatch() => _method.invokeMethod('restartWatch');
+
+  /// Powers the watch off. The link drops until the user turns it back on.
+  static Future<void> powerOffWatch() => _method.invokeMethod('powerOffWatch');
+
+  /// Clears every record and setting on the watch, which then powers off.
+  static Future<void> factoryResetWatch() => _method.invokeMethod('factoryResetWatch');
 
   /// Last raw BLE frames (`incoming` watch→phone, `outgoing` phone→watch).
   static Future<({List<String> incoming, List<String> outgoing})> getRawFrames({int lines = 30}) async {
