@@ -295,6 +295,7 @@ class _RawFramesPage extends StatefulWidget {
 
 class _RawFramesPageState extends State<_RawFramesPage> {
   ({List<String> incoming, List<String> outgoing})? _frames;
+  List<HBandCapturedFrame> _captured = const [];
 
   @override
   void initState() {
@@ -304,7 +305,31 @@ class _RawFramesPageState extends State<_RawFramesPage> {
 
   Future<void> _load() async {
     final frames = await HBandSdk.getRawFrames(lines: 40);
-    if (mounted) setState(() => _frames = frames);
+    final captured = await HBandSdk.getCapturedFrames(limit: 200);
+    if (mounted) {
+      setState(() {
+        _frames = frames;
+        _captured = captured;
+      });
+    }
+  }
+
+  Future<void> _subscribeAll() async {
+    final count = await HBandSdk.debugSubscribeAllChannels();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Listening on $count extra channels')),
+    );
+  }
+
+  Future<void> _clearCaptured() async {
+    await HBandSdk.clearCapturedFrames();
+    await _load();
+  }
+
+  static String _clock(DateTime t) {
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${two(t.hour)}:${two(t.minute)}:${two(t.second)}.${t.millisecond.toString().padLeft(3, '0')}';
   }
 
   @override
@@ -332,17 +357,57 @@ class _RawFramesPageState extends State<_RawFramesPage> {
         ),
       ),
     );
+    final captured = Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('◄ All channels (JieLi included)', style: TextStyle(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            const Text(
+              'Clear, press SOS on the watch, then refresh. JL rows come from the JieLi channel the log above does not show.',
+              style: TextStyle(fontSize: 12),
+            ),
+            const SizedBox(height: 8),
+            if (_captured.isEmpty) const Text('(no frames yet)', style: mono),
+            for (final f in _captured.reversed)
+              Text(
+                '${_clock(f.time)} [${f.channel}] ${f.hex}',
+                style: mono.copyWith(
+                  color: f.channel != 'VP' ? AppColors.emergency : null,
+                  fontWeight: f.channel != 'VP' || f.hex.startsWith('8F,08,03') ? FontWeight.w700 : null,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
     return Scaffold(
       appBar: AppBar(
         title: const Text('Raw BLE frames'),
-        actions: [IconButton(onPressed: _load, icon: const Icon(Icons.refresh_rounded))],
+        actions: [
+          IconButton(
+            onPressed: _subscribeAll,
+            tooltip: 'Listen on all channels',
+            icon: const Icon(Icons.hearing_rounded),
+          ),
+          IconButton(
+            onPressed: _clearCaptured,
+            tooltip: 'Clear captured frames',
+            icon: const Icon(Icons.delete_sweep_rounded),
+          ),
+          IconButton(onPressed: _load, icon: const Icon(Icons.refresh_rounded)),
+        ],
       ),
       body: frames == null
           ? const Center(child: CircularProgressIndicator())
           : ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                block('◄ Watch → phone', frames.incoming),
+                captured,
+                const SizedBox(height: 12),
+                block('◄ Watch → phone (SDK log)', frames.incoming),
                 const SizedBox(height: 12),
                 block('► Phone → watch', frames.outgoing),
               ],

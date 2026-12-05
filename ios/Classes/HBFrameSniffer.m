@@ -2,11 +2,11 @@
 #import <objc/runtime.h>
 #import <CoreBluetooth/CoreBluetooth.h>
 
-static void (^sFrameHandler)(NSData *) = nil;
+static void (^sFrameHandler)(NSData *, NSString *) = nil;
 
 @implementation HBFrameSniffer
 
-+ (BOOL)installWithHandler:(void (^)(NSData *frame))handler {
++ (BOOL)installWithHandler:(void (^)(NSData *frame, NSString *characteristic))handler {
     @synchronized (self) {
         sFrameHandler = [handler copy];
         static BOOL installed = NO;
@@ -24,10 +24,10 @@ static void (^sFrameHandler)(NSData *) = nil;
                                                         CBCharacteristic *characteristic,
                                                         NSError *error) {
             NSData *value = characteristic.value;
-            void (^h)(NSData *) = sFrameHandler;
+            void (^h)(NSData *, NSString *) = sFrameHandler;
             if (h != nil && value.length > 0 && error == nil) {
                 @try {
-                    h([value copy]);
+                    h([value copy], characteristic.UUID.UUIDString ?: @"");
                 } @catch (NSException *e) {
                     // Never let the observer break the SDK's data path.
                 }

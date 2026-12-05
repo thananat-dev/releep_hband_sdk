@@ -193,6 +193,8 @@ object HBandManager {
             // Needed for the frame-signature SOS channel: the SDK writes every
             // incoming frame to ble_change.txt only while this logger runs.
             VPLocalLogger.startMonitor(ctx)
+            // Captures frames on every channel, JieLi included (diagnostics).
+            FrameTap.install()
             PhoneFeatures.init()
             sdkReady = true
         } catch (e: Exception) {
@@ -401,6 +403,8 @@ object HBandManager {
         finishConnect(true, null)
         PhoneFeatures.onSessionReady()
         DeviceSettings.onSessionReady()
+        // JieLi call signal: tells a watch-dialled (SOS) call from a phone-dialled one.
+        FrameTap.subscribeJieLi(ctx, mac)
         if (WatchSession.isGuardEnabled(ctx)) {
             startMonitoring(ctx)
             GuardService.start(ctx)
@@ -523,6 +527,8 @@ object HBandManager {
     private fun registerSosListeners(manager: VPOperateManager) {
         manager.settingDeviceControlPhone(deviceControlPhoneListener)
         manager.settingSOSListener { main.post { onSdkSos("sdk-sos-listener") } }
+        // Re-wrap in case the SDK registered a new frame callback since init.
+        FrameTap.install()
     }
 
     private fun stopMonitoring() {
@@ -686,12 +692,22 @@ object HBandManager {
     }
 
     /** From [CallSosDetector]: the watch placed an outgoing call over call Bluetooth. */
-    fun onCallSos() {
+    fun onCallSos(extra: JSONObject = JSONObject()) {
         emitEmergency(
             EVENT_SOS_PRESSED,
             "SOS call placed by watch",
-            JSONObject().put("detection", "hfp-outgoing-call"),
+            extra.put("detection", "hfp-outgoing-call"),
         )
+    }
+
+    /** From [CallSosDetector]: an outgoing call to a number that is not an SOS contact. */
+    fun onNonSosNumberCall() {
+        recordStatus("Outgoing call to a non-SOS number — not SOS")
+    }
+
+    /** From [CallSosDetector]: an outgoing call dialled on the phone itself — not SOS. */
+    fun onPhoneDialledCall(signalLagMs: Long) {
+        recordStatus("Outgoing call dialled on the phone — not SOS (watch signal +${signalLagMs}ms)")
     }
 
     /** Applies the call-SOS setting / permission change while the guard runs. */
@@ -943,6 +959,11 @@ object HBandManager {
         "incoming" to (RawFrameLogReader.incoming(lines) ?: emptyList<String>()),
         "outgoing" to (RawFrameLogReader.outgoing(lines) ?: emptyList<String>()),
     )
+
+    /** Last [limit] frames from every channel (JieLi included), oldest first. */
+    fun capturedFrames(limit: Int): List<Map<String, Any>> = FrameTap.recent(limit)
+
+    fun clearCapturedFrames() = FrameTap.clear()
 
     // ===================================================================
     // Health data (sync history / manual measurement)
