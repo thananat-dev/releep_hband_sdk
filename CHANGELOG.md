@@ -1,3 +1,13 @@
+## 0.0.9
+
+* iOS: `HBandSession.peripheralId` — the watch's CoreBluetooth id on this phone. Save it to find
+  the watch again while iOS holds its link (e.g. connected for calls) and it does not advertise.
+* iOS: `startScan(watchId: <MAC>)` also offers the watch iOS holds when neither the peripheral id
+  nor the name matches, as long as it is the only Veepoo watch linked — e.g. after a logout (the
+  saved session is gone) or for a watch registered from another phone. `connectById` checks its
+  MAC once the password is verified and fails with "Another watch (...) is linked to this phone"
+  when it is not the watch asked for.
+
 ## 0.0.8
 
 * `getCapturedFrames` / `clearCapturedFrames` (diagnostics, Android + iOS): every notification

@@ -69,6 +69,15 @@ final class HBandManager {
     private var internalScan = false // restore scan — not forwarded to Flutter
     private var scanTimer: Timer?
     private var scannedModels: [String: VPPeripheralModel] = [:]
+    /// Scan ids reported for a watch iOS holds that matched neither the saved
+    /// peripheral id nor the name (the only Veepoo watch linked) → the MAC it
+    /// must turn out to have once connected.
+    private var unverifiedLinked: [String: String] = [:]
+    /// MAC the watch being connected must have (see [unverifiedLinked]).
+    private var expectedMac: String?
+    /// MAC of a linked watch just refused for not being the one asked for — its
+    /// late "password ok" callbacks must not save it as the session.
+    private var rejectedMac: String?
 
     // connection
     private(set) var state = HBandManager.stateDisconnected
@@ -153,7 +162,10 @@ final class HBandManager {
         if scanning { stopScan() }
         scanning = true
         internalScan = silent
-        if !silent { scannedModels.removeAll() }
+        if !silent {
+            scannedModels.removeAll()
+            unverifiedLinked.removeAll()
+        }
         var seen = Set<String>()
         let report: (VPPeripheralModel, String) -> Void = { [weak self] model, id in
             guard let self = self, self.scanning, !id.isEmpty, seen.insert(id).inserted else { return }
@@ -175,8 +187,10 @@ final class HBandManager {
         }
         // A watch whose link iOS already holds (e.g. connected for calls) stops
         // advertising, so the scan above never sees it — offer it from the system.
-        if let (model, id) = systemLinkedWatch(watchId: watchId, watchName: watchName,
-                                               watchPeripheralId: watchPeripheralId) {
+        if let (model, id, guessed) = systemLinkedWatch(watchId: watchId, watchName: watchName,
+                                                        watchPeripheralId: watchPeripheralId,
+                                                        allowGuess: !silent) {
+            if guessed { unverifiedLinked[id] = id.uppercased() }
             report(model, id)
         } else if !silent && watchId == nil {
             // Manual scan for a new watch: list every Veepoo watch iOS holds. No
@@ -231,6 +245,8 @@ final class HBandManager {
         restoreTimer = nil
         restoreInProgress = false
         pendingConnect = completion
+        expectedMac = unverifiedLinked[deviceId]
+        rejectedMac = nil
         let id = deviceId.uppercased()
         let knownWatch = HBandSession.isConfigured && (id == HBandSession.scanId?.uppercased()
             || id == HBandSession.deviceId?.uppercased()
@@ -395,6 +411,19 @@ final class HBandManager {
     private func onSessionReady() {
         // Connect block + global state block can both report success.
         if state == HBandManager.stateReady && pendingConnect == nil { return }
+        if let rejected = rejectedMac, connectedMac() == rejected { return }
+        // A linked watch picked without a peripheral id / name match: only keep
+        // it when it is the watch asked for.
+        if let expected = expectedMac, pendingConnect != nil {
+            expectedMac = nil
+            if let mac = connectedMac(), mac != expected {
+                NSLog("HBand linked watch is %@, not %@ — dropping it", mac, expected)
+                rejectedMac = mac
+                ble.veepooSDKDisconnectDevice()
+                fail("Another watch (\(mac)) is linked to this phone")
+                return
+            }
+        }
         restoreTimer?.invalidate()
         restoreTimer = nil
         restoreInProgress = false
@@ -599,8 +628,13 @@ final class HBandManager {
         return central.retrieveConnectedPeripherals(withServices: HBandManager.watchServices)
     }
 
+    /// `guessed` = matched by neither id nor name: the only Veepoo watch iOS
+    /// holds, offered for [watchId] (a MAC) and checked once connected. Covers a
+    /// watch registered from another phone or before peripheral ids were saved
+    /// (the saved session is gone after a logout).
     private func systemLinkedWatch(watchId: String?, watchName: String?,
-                                   watchPeripheralId: String? = nil) -> (VPPeripheralModel, String)? {
+                                   watchPeripheralId: String? = nil,
+                                   allowGuess: Bool = false) -> (VPPeripheralModel, String, Bool)? {
         let isSessionWatch = HBandSession.isConfigured && (watchId == nil
             || watchId?.uppercased() == HBandSession.scanId?.uppercased()
             || watchId?.uppercased() == HBandSession.deviceId?.uppercased())
@@ -616,11 +650,19 @@ final class HBandManager {
               id, name ?? "nil", peripheralId ?? "nil")
         // Peripheral id first; else the name, when exactly one linked watch has it.
         let named = linked.filter { name != nil && !name!.isEmpty && $0.name == name }
-        let found = peripheralId.flatMap { id in linked.first { $0.identifier.uuidString == id } }
+        let matched = peripheralId.flatMap { id in linked.first { $0.identifier.uuidString == id } }
             ?? (named.count == 1 ? named[0] : nil)
+        var guessed = false
+        var found = matched
+        if found == nil, allowGuess, HBandManager.isMac(id), linked.count == 1 {
+            found = linked[0]
+            guessed = true
+        }
         guard let found = found, let model = VPPeripheralModel(peripher: found) else { return nil }
-        recordStatus("Watch linked by iOS — connecting without scan")
-        return (model, id)
+        recordStatus(guessed
+            ? "Only watch linked by iOS — connecting to check it is \(id)"
+            : "Watch linked by iOS — connecting without scan")
+        return (model, id, guessed)
     }
 
     private func stopScanSilently() {
@@ -1107,6 +1149,7 @@ enum HBandSession {
             "firmwareTest": firmwareTest ?? "",
             "guardEnabled": guardEnabled,
             "callSosDetection": callSosDetection,
+            "peripheralId": peripheralId ?? "",
         ]
     }
 }

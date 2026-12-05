@@ -98,6 +98,7 @@ class HBandSession {
     this.firmwareTest,
     this.guardEnabled = true,
     this.callSosDetection = true,
+    this.peripheralId,
   });
 
   final String deviceId;
@@ -112,6 +113,11 @@ class HBandSession {
   /// Android: outgoing calls through the watch count as SOS ([HBandSdk.setCallSosDetection]).
   final bool callSosDetection;
 
+  /// iOS: CoreBluetooth id of the watch on this phone (null on Android). It
+  /// differs per phone, but lets this phone find the watch again while iOS
+  /// holds its link (connected for calls) and it does not advertise.
+  final String? peripheralId;
+
   String get serial => (deviceNumber ?? 0) > 0 ? '$deviceNumber' : 'unknown';
 
   static HBandSession? fromMap(Map<dynamic, dynamic>? map) {
@@ -125,6 +131,7 @@ class HBandSession {
       firmwareTest: _nonEmpty(map['firmwareTest']),
       guardEnabled: map['guardEnabled'] as bool? ?? true,
       callSosDetection: map['callSosDetection'] as bool? ?? true,
+      peripheralId: _nonEmpty(map['peripheralId']),
     );
   }
 }
