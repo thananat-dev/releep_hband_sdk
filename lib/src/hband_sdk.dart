@@ -397,6 +397,20 @@ abstract final class HBandSdk {
   static Future<List<HBandContact>> deleteContact(HBandContact contact) async =>
       _contacts(await _method.invokeListMethod('deleteContact', {'id': contact.id}));
 
+  /// Moves [contact] to [target]'s position in the watch address book.
+  /// Use IDs from a fresh [getContacts] result, not list indexes. Returns the
+  /// list read back after the move; IDs/order may change, so use that list for
+  /// subsequent operations. Missing IDs throw `NOT_FOUND`.
+  ///
+  /// Marking a contact as SOS does not reorder it. SOS dialing behavior is
+  /// firmware-dependent; verify the returned order and test on the device.
+  static Future<List<HBandContact>> moveContact(HBandContact contact, HBandContact target) async {
+    if (contact.id < 0 || target.id < 0) {
+      throw ArgumentError('Contact IDs must be non-negative');
+    }
+    return _contacts(await _method.invokeListMethod('moveContact', {'id': contact.id, 'toId': target.id}));
+  }
+
   /// Marks / unmarks [contact] as an SOS contact. Returns the new list.
   static Future<List<HBandContact>> setSosContact(HBandContact contact, bool enabled) async =>
       _contacts(await _method.invokeListMethod('setSosContact', {'id': contact.id, 'enabled': enabled}));

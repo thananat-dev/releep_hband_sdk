@@ -36,6 +36,37 @@ await HBandSdk.setSosCallTimes(2);
 HBandSdk.callBluetoothState.listen(print);
 ```
 
+### Contact order and SOS priority
+
+`addContact` and `setSosContact` do not establish an application's preferred SOS
+order, especially when numbers already exist on the watch. Use `moveContact`
+after saving contacts to move a contact to another contact's position. Arguments
+are contacts with watch-assigned IDs, **not array indexes**. Both IDs are checked
+against a fresh device read; missing IDs fail with `NOT_FOUND`. Moving a contact
+to itself returns the current list without writing.
+
+For two SOS numbers, after reconciling the numbers and their SOS flags:
+
+```dart
+var contacts = await HBandSdk.getContacts();
+final first = contacts.singleWhere((c) => c.phone == firstPhone && c.sos);
+final second = contacts.singleWhere((c) => c.phone == secondPhone && c.sos);
+if (contacts.indexOf(first) > contacts.indexOf(second)) {
+  contacts = await HBandSdk.moveContact(first, second);
+}
+final sosNumbers = contacts.where((c) => c.sos).map((c) => c.phone).toList();
+if (sosNumbers.length != 2 ||
+    sosNumbers[0] != firstPhone || sosNumbers[1] != secondPhone) {
+  throw StateError('Watch did not confirm the requested SOS contact order');
+}
+```
+
+Normalize phone numbers as needed before matching. Use the returned list for
+subsequent operations because the watch can change IDs after a move. Do not
+validate with sets: sets discard order. Moves affect the address book; actual
+SOS dialing priority is firmware-dependent and must be tested on the watch.
+This API does not automatically reorder contacts for existing applications.
+
 A newly paired watch gets an SOS call count of **1** (the factory value is often 3, so one press
 dialled the contact three times). This is set once per watch after its first session; a count set
 later with `setSosCallTimes` is kept. Forget + re-pair applies it again.

@@ -261,6 +261,13 @@ public class ReleepHbandSdkPlugin: NSObject, FlutterPlugin, HBandManagerListener
         case "deleteContact":
             phone.deleteContact(id: args["id"] as? Int ?? -1, reply(result))
 
+        case "moveContact":
+            guard let id = args["id"] as? Int, let toId = args["toId"] as? Int,
+                  id >= 0, toId >= 0, id <= Int(Int32.max), toId <= Int(Int32.max) else {
+                return result(FlutterError(code: "INVALID_ARGUMENT", message: "id and toId must be valid contact IDs", details: nil))
+            }
+            phone.moveContact(id: id, toId: toId, reply(result))
+
         case "setSosContact":
             phone.setSosContact(id: args["id"] as? Int ?? -1, enabled: args["enabled"] as? Bool ?? true, reply(result))
 
