@@ -1,3 +1,7 @@
+## 0.0.11
+
+* Add `moveContact(contact, target)` on Android and iOS to explicitly reorder watch contacts. Adding or marking SOS contacts alone does not enforce form order.
+
 ## 0.0.10
 
 * Several Flutter engines at once (Android + iOS): every attached engine gets the connection,

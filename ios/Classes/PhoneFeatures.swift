@@ -123,6 +123,19 @@ final class PhoneFeatures {
         withContact(id, done) { contact in self.contactOp(.delete, contact, done) }
     }
 
+    func moveContact(id: Int, toId: Int, _ done: @escaping ([[String: Any]]?, String?) -> Void) {
+        rawContactOp(.read, VPDeviceContactsModel()) { list, error in
+            if let error = error { return done(nil, error) }
+            guard let list = list,
+                  let contact = list.first(where: { Int($0.contactID) == id }),
+                  list.contains(where: { Int($0.contactID) == toId }) else {
+                return done(nil, "NOT_FOUND")
+            }
+            if id == toId { return done(list.map(Self.toMap), nil) }
+            self.contactOp(.move, contact, toID: Int32(toId), done)
+        }
+    }
+
     func setSosContact(id: Int, enabled: Bool, _ done: @escaping ([[String: Any]]?, String?) -> Void) {
         guard sosSupported else { return done(nil, "UNSUPPORTED") }
         withContact(id, done) { contact in
@@ -141,9 +154,9 @@ final class PhoneFeatures {
     }
 
     /// Runs an op; non-read ops re-read the list so callers get ids assigned by the watch.
-    private func contactOp(_ code: VPDeviceContactsOpCode, _ contact: VPDeviceContactsModel,
+    private func contactOp(_ code: VPDeviceContactsOpCode, _ contact: VPDeviceContactsModel, toID: Int32 = 0,
                            _ done: @escaping ([[String: Any]]?, String?) -> Void) {
-        rawContactOp(code, contact) { list, error in
+        rawContactOp(code, contact, toID: toID) { list, error in
             if let error = error { return done(nil, error) }
             if code == .read { return done(list?.map(Self.toMap), nil) }
             self.rawContactOp(.read, VPDeviceContactsModel()) { list, error in
@@ -152,12 +165,12 @@ final class PhoneFeatures {
         }
     }
 
-    private func rawContactOp(_ code: VPDeviceContactsOpCode, _ contact: VPDeviceContactsModel,
+    private func rawContactOp(_ code: VPDeviceContactsOpCode, _ contact: VPDeviceContactsModel, toID: Int32 = 0,
                               _ done: @escaping ([VPDeviceContactsModel]?, String?) -> Void) {
         if let error = precheck() { return done(nil, error) }
         guard let peripheral = manager.ble.peripheralManage else { return done(nil, "NOT_READY") }
         let finish = begin(done)
-        peripheral.veepooSDKSettingDeviceContacts(with: code, opModel: contact, toID: 0) { state, list in
+        peripheral.veepooSDKSettingDeviceContacts(with: code, opModel: contact, toID: toID) { state, list in
             DispatchQueue.main.async {
                 switch state {
                 case .complete: finish(list, nil)

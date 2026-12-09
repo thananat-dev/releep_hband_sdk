@@ -529,6 +529,19 @@ object PhoneFeatures {
         }
     }
 
+    fun moveContact(context: Context, id: Int, toId: Int, done: (List<Map<String, Any?>>?, String?) -> Unit) {
+        readContactsRaw(context) { list, error ->
+            if (error != null) return@readContactsRaw done(null, error)
+            val contact = list?.firstOrNull { it.contactID == id }
+            val target = list?.firstOrNull { it.contactID == toId }
+            if (contact == null || target == null) return@readContactsRaw done(null, "NOT_FOUND")
+            if (id == toId) return@readContactsRaw done(list.map { it.toMap() }, null)
+            runOp(done) { listener, response ->
+                VPOperateManager.getInstance().moveContact(contact, target, listener, response)
+            }
+        }
+    }
+
     fun setSosContact(context: Context, id: Int, enabled: Boolean, done: (List<Map<String, Any?>>?, String?) -> Unit) {
         if (!flag { VpSpGetUtil.getVpSpVariInstance(context).isSupportSOSContactFunction }) {
             return done(null, "UNSUPPORTED")

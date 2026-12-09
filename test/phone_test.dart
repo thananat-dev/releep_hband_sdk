@@ -56,4 +56,58 @@ void main() {
 
     expect((await HBandSdk.getContactSupport()).sosContacts, isTrue);
   });
+
+  group('moveContact', () {
+    const channel = MethodChannel('releep_hband_sdk/method');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final first = HBandContact.fromMap({'id': 42, 'name': 'First', 'phone': '0811111111', 'sos': true});
+    final second = HBandContact.fromMap({'id': 7, 'name': 'Second', 'phone': '0822222222', 'sos': true});
+
+    tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    test('uses watch IDs, preserves read-back order and updated IDs', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'moveContact');
+        expect(call.arguments, {'id': 42, 'toId': 7});
+        return [
+          {'id': 7, 'name': 'First', 'phone': first.phone, 'sos': true},
+          {'id': 42, 'name': 'Second', 'phone': second.phone, 'sos': true},
+        ];
+      });
+      final result = await HBandSdk.moveContact(first, second);
+      expect(result.map((c) => c.phone), [first.phone, second.phone]);
+      expect(result.map((c) => c.id), [7, 42]);
+      expect(result.every((c) => c.sos), isTrue);
+    });
+
+    test('does not mask missing contacts or device errors', () async {
+      for (final code in ['NOT_FOUND', 'BUSY', 'UNSUPPORTED', 'TIMEOUT', 'FAILED']) {
+        messenger.setMockMethodCallHandler(channel, (_) async => throw PlatformException(code: code));
+        await expectLater(
+          HBandSdk.moveContact(first, second),
+          throwsA(isA<PlatformException>().having((e) => e.code, 'code', code)),
+        );
+      }
+    });
+
+    test('same ID still reads native state rather than returning stale input', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.arguments, {'id': 42, 'toId': 42});
+        throw PlatformException(code: 'NOT_FOUND');
+      });
+      await expectLater(HBandSdk.moveContact(first, first), throwsA(isA<PlatformException>()));
+    });
+
+    test('rejects negative IDs before invoking native code', () async {
+      var invoked = false;
+      messenger.setMockMethodCallHandler(channel, (_) async {
+        invoked = true;
+        return [];
+      });
+      final invalid = HBandContact.fromMap({'id': -1});
+      await expectLater(HBandSdk.moveContact(invalid, second), throwsArgumentError);
+      await expectLater(HBandSdk.moveContact(first, invalid), throwsArgumentError);
+      expect(invoked, isFalse);
+    });
+  });
 }

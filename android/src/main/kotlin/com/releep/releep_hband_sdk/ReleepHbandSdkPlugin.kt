@@ -348,6 +348,15 @@ class ReleepHbandSdkPlugin :
                 PhoneFeatures.addContact(context, name, phone, call.argument<Boolean>("sos") ?: false, reply(result))
             }
             "deleteContact" -> PhoneFeatures.deleteContact(context, call.argument<Int>("id") ?: -1, reply(result))
+            "moveContact" -> {
+                val id = call.argument<Int>("id")
+                val toId = call.argument<Int>("toId")
+                if (id == null || toId == null || id < 0 || toId < 0) {
+                    result.error("INVALID_ARGUMENT", "id and toId must be valid contact IDs", null)
+                    return
+                }
+                PhoneFeatures.moveContact(context, id, toId, reply(result))
+            }
             "setSosContact" -> PhoneFeatures.setSosContact(
                 context,
                 call.argument<Int>("id") ?: -1,
