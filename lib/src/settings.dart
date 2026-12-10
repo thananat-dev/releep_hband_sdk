@@ -188,3 +188,56 @@ class HBandAutoMeasureSetting {
     for (final item in list ?? const []) HBandAutoMeasureSetting.fromMap(item as Map<dynamic, dynamic>),
   ];
 }
+
+/// The watch's heart rate alarm: it vibrates when the heart rate goes above
+/// [high] or below [low] (bpm). Needs automatic heart rate measuring on.
+class HBandHeartAlarm {
+  const HBandHeartAlarm({required this.enabled, required this.high, required this.low});
+
+  final bool enabled;
+  final int high;
+  final int low;
+
+  factory HBandHeartAlarm.fromMap(Map<dynamic, dynamic> map) => HBandHeartAlarm(
+        enabled: map['enabled'] as bool? ?? false,
+        high: (map['high'] as num?)?.toInt() ?? 0,
+        low: (map['low'] as num?)?.toInt() ?? 0,
+      );
+
+  @override
+  String toString() => 'HBandHeartAlarm(enabled: $enabled, high: $high, low: $low)';
+}
+
+/// The watch's sedentary reminder: it vibrates after [threshold] minutes
+/// without moving, between [startMinute] and [endMinute] (minutes of the day).
+class HBandLongSeatAlarm {
+  const HBandLongSeatAlarm({
+    required this.enabled,
+    required this.startMinute,
+    required this.endMinute,
+    required this.threshold,
+  });
+
+  /// Range the watch accepts for [threshold], in minutes.
+  static const minThreshold = 30;
+  static const maxThreshold = 240;
+
+  final bool enabled;
+  final int startMinute;
+  final int endMinute;
+  final int threshold;
+
+  factory HBandLongSeatAlarm.fromMap(Map<dynamic, dynamic> map) {
+    int i(String key) => (map[key] as num?)?.toInt() ?? 0;
+    return HBandLongSeatAlarm(
+      enabled: map['enabled'] as bool? ?? false,
+      startMinute: i('startMinute'),
+      endMinute: i('endMinute'),
+      threshold: i('threshold'),
+    );
+  }
+
+  @override
+  String toString() =>
+      'HBandLongSeatAlarm(enabled: $enabled, $startMinute-$endMinute, threshold: $threshold)';
+}

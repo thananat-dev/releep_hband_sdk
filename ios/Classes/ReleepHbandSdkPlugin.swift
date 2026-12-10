@@ -299,6 +299,28 @@ public class ReleepHbandSdkPlugin: NSObject, FlutterPlugin, HBandManagerListener
                                        startMinute: args["startMinute"] as? Int, endMinute: args["endMinute"] as? Int,
                                        interval: args["interval"] as? Int, reply(result))
 
+        // MARK: alerts the watch raises by itself
+        case "getHeartAlarm":
+            alerts.readHeartAlarm(reply(result))
+
+        case "setHeartAlarm":
+            guard let enabled = args["enabled"] as? Bool, let high = args["high"] as? Int, let low = args["low"] as? Int,
+                  high > 0, low > 0 else {
+                return result(FlutterError(code: "INVALID_ARGUMENT", message: "enabled, high and low are required", details: nil))
+            }
+            alerts.setHeartAlarm(enabled: enabled, high: high, low: low, reply(result))
+
+        case "getLongSeatAlarm":
+            alerts.readLongSeat(reply(result))
+
+        case "setLongSeatAlarm":
+            guard let enabled = args["enabled"] as? Bool, let start = args["startMinute"] as? Int,
+                  let end = args["endMinute"] as? Int, let threshold = args["threshold"] as? Int,
+                  start >= 0, end >= 0, threshold > 0 else {
+                return result(FlutterError(code: "INVALID_ARGUMENT", message: "enabled, startMinute, endMinute and threshold are required", details: nil))
+            }
+            alerts.setLongSeat(enabled: enabled, startMinute: start, endMinute: end, threshold: threshold, reply(result))
+
         // MARK: one-shot commands
         case "findWatch":
             control.findWatch(reply(result))
@@ -344,6 +366,7 @@ public class ReleepHbandSdkPlugin: NSObject, FlutterPlugin, HBandManagerListener
     private var phone: PhoneFeatures { PhoneFeatures.shared }
     private var settings: DeviceSettings { DeviceSettings.shared }
     private var control: DeviceControl { DeviceControl.shared }
+    private var alerts: HealthAlerts { HealthAlerts.shared }
 
     private func reply<T>(_ result: @escaping FlutterResult) -> (T?, String?) -> Void {
         return { [weak self] value, error in

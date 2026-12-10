@@ -1,3 +1,12 @@
+## 0.0.12
+
+* Heart rate alarm (Android + iOS): `getHeartAlarm` / `setHeartAlarm(enabled, high, low)` —
+  the watch vibrates when the heart rate goes above / below the limits.
+* Sedentary reminder (Android + iOS): `getLongSeatAlarm` / `setLongSeatAlarm(enabled,
+  startMinute, endMinute, threshold)`.
+* Android answers `UNSUPPORTED` right away for a watch without the feature (the SDK
+  dropped the command silently, so the call used to time out).
+
 ## 0.0.11
 
 * Add `moveContact(contact, target)` on Android and iOS to explicitly reorder watch contacts. Adding or marking SOS contacts alone does not enforce form order.

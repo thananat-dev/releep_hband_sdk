@@ -497,6 +497,59 @@ abstract final class HBandSdk {
   );
 
   // ---------------------------------------------------------------------------
+  // Alerts the watch raises by itself
+  // ---------------------------------------------------------------------------
+
+  /// Reads the watch's heart rate alarm. Throws `UNSUPPORTED` (Android) or
+  /// `FAILED` when the watch has none.
+  static Future<HBandHeartAlarm> getHeartAlarm() async =>
+      HBandHeartAlarm.fromMap(await _method.invokeMapMethod('getHeartAlarm') ?? const {});
+
+  /// Sets the heart rate alarm ([high] above [low], bpm). Returns the values
+  /// read back from the watch.
+  static Future<HBandHeartAlarm> setHeartAlarm({
+    required bool enabled,
+    required int high,
+    required int low,
+  }) async {
+    if (low <= 0 || high <= low) {
+      throw ArgumentError('high must be above low, both positive');
+    }
+    return HBandHeartAlarm.fromMap(await _method.invokeMapMethod(
+            'setHeartAlarm', {'enabled': enabled, 'high': high, 'low': low}) ??
+        const {});
+  }
+
+  /// Reads the watch's sedentary reminder. Throws `UNSUPPORTED` (Android) or
+  /// `FAILED` when the watch has none.
+  static Future<HBandLongSeatAlarm> getLongSeatAlarm() async =>
+      HBandLongSeatAlarm.fromMap(await _method.invokeMapMethod('getLongSeatAlarm') ?? const {});
+
+  /// Sets the sedentary reminder. Times are minutes of the day; [threshold] is
+  /// 30–240 minutes and must fit between [startMinute] and [endMinute].
+  /// Returns the values read back from the watch.
+  static Future<HBandLongSeatAlarm> setLongSeatAlarm({
+    required bool enabled,
+    required int startMinute,
+    required int endMinute,
+    required int threshold,
+  }) async {
+    if (threshold < HBandLongSeatAlarm.minThreshold || threshold > HBandLongSeatAlarm.maxThreshold) {
+      throw ArgumentError('threshold must be 30–240 minutes');
+    }
+    if (startMinute < 0 || endMinute > 24 * 60 - 1 || endMinute - startMinute <= threshold) {
+      throw ArgumentError('the time window must be longer than threshold');
+    }
+    return HBandLongSeatAlarm.fromMap(await _method.invokeMapMethod('setLongSeatAlarm', {
+          'enabled': enabled,
+          'startMinute': startMinute,
+          'endMinute': endMinute,
+          'threshold': threshold,
+        }) ??
+        const {});
+  }
+
+  // ---------------------------------------------------------------------------
   // Diagnostics / platform specifics
   // ---------------------------------------------------------------------------
 

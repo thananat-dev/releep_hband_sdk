@@ -19,6 +19,7 @@ import com.releep.releep_hband_sdk.core.EmergencyReporter
 import com.releep.releep_hband_sdk.core.FrameTap
 import com.releep.releep_hband_sdk.core.GuardNotifications
 import com.releep.releep_hband_sdk.core.HBandManager
+import com.releep.releep_hband_sdk.core.HealthAlerts
 import com.releep.releep_hband_sdk.core.PhoneFeatures
 import com.releep.releep_hband_sdk.core.WatchSession
 import com.releep.releep_hband_sdk.core.WebhookReporter
@@ -394,8 +395,33 @@ class ReleepHbandSdkPlugin :
                 )
             }
 
+            // ---- alerts the watch raises by itself ----
+            "getHeartAlarm" -> HealthAlerts.readHeartAlarm(context, reply(result))
+            "setHeartAlarm" -> {
+                val enabled = call.argument<Boolean>("enabled")
+                val high = call.argument<Int>("high")
+                val low = call.argument<Int>("low")
+                if (enabled == null || high == null || low == null) {
+                    result.error("INVALID_ARGUMENT", "enabled, high and low are required", null)
+                    return
+                }
+                HealthAlerts.setHeartAlarm(context, enabled, high, low, reply(result))
+            }
+            "getLongSeatAlarm" -> HealthAlerts.readLongSeat(context, reply(result))
+            "setLongSeatAlarm" -> {
+                val enabled = call.argument<Boolean>("enabled")
+                val start = call.argument<Int>("startMinute")
+                val end = call.argument<Int>("endMinute")
+                val threshold = call.argument<Int>("threshold")
+                if (enabled == null || start == null || end == null || threshold == null) {
+                    result.error("INVALID_ARGUMENT", "enabled, startMinute, endMinute and threshold are required", null)
+                    return
+                }
+                HealthAlerts.setLongSeat(context, enabled, start, end, threshold, reply(result))
+            }
+
             // ---- one-shot commands ----
-            "findWatch" -> DeviceControl.findWatch(context, reply(result))
+            "findWatch" ->DeviceControl.findWatch(context, reply(result))
             "stopFindWatch" -> DeviceControl.stopFindWatch(reply(result))
             "restartWatch" -> DeviceControl.restart(reply(result))
             "powerOffWatch" -> DeviceControl.powerOff(reply(result))
